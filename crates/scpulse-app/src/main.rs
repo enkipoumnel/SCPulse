@@ -213,18 +213,10 @@ async fn async_main() -> Result<()> {
                     start_index: 0,
                 });
             }
-            let mut rx = core.subscribe();
-            loop {
-                tokio::select! {
-                    res = rx.recv() => {
-                        if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
-                            break;
-                        }
-                    }
-                    _ = tokio::signal::ctrl_c() => {
-                        core.send(PlayerCommand::Shutdown);
-                        break;
-                    }
+            tokio::select! {
+                _ = core.wait_for_shutdown() => {}
+                _ = tokio::signal::ctrl_c() => {
+                    core.send(PlayerCommand::Shutdown);
                 }
             }
         }
@@ -326,7 +318,6 @@ async fn run_interactive_console(core: &CoreHandle) {
         }
     });
 
-    let mut shutdown_rx = core.subscribe();
     let cmd_tx = core.cmd_tx.clone();
     let stdin_task = tokio::task::spawn_blocking(move || {
         let stdin = io::stdin();
@@ -359,18 +350,9 @@ async fn run_interactive_console(core: &CoreHandle) {
         }
     });
 
-    let wait_shutdown = async move {
-        loop {
-            match shutdown_rx.recv().await {
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    };
-
     tokio::select! {
         _ = stdin_task => {}
-        _ = wait_shutdown => {}
+        _ = core.wait_for_shutdown() => {}
         _ = tokio::signal::ctrl_c() => {
             core.send(PlayerCommand::Shutdown);
         }

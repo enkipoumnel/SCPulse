@@ -6,13 +6,15 @@ use scpulse_core::{
 use scpulse_sc::{login_via_temporary_webview, ResolvedResource, SoundCloudClient};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, Notify};
 use tracing::{error, info, warn};
 
 pub struct CoreHandle {
     pub cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     pub event_tx: broadcast::Sender<CoreEvent>,
+    pub shutdown_notify: Arc<Notify>,
 }
 
 impl CoreHandle {
@@ -22,6 +24,10 @@ impl CoreHandle {
 
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
         self.event_tx.subscribe()
+    }
+
+    pub async fn wait_for_shutdown(&self) {
+        self.shutdown_notify.notified().await;
     }
 }
 
@@ -43,6 +49,7 @@ pub struct CoreController {
     rng_seed: u64,
     cmd_rx: mpsc::UnboundedReceiver<PlayerCommand>,
     event_tx: broadcast::Sender<CoreEvent>,
+    shutdown_notify: Arc<Notify>,
 }
 
 impl CoreController {
@@ -71,6 +78,7 @@ impl CoreController {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, _) = broadcast::channel(128);
+        let shutdown_notify = Arc::new(Notify::new());
 
         let rng_seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -95,11 +103,16 @@ impl CoreController {
             rng_seed,
             cmd_rx,
             event_tx: event_tx.clone(),
+            shutdown_notify: shutdown_notify.clone(),
         };
 
         tokio::spawn(controller.run_loop());
 
-        Ok(CoreHandle { cmd_tx, event_tx })
+        Ok(CoreHandle {
+            cmd_tx,
+            event_tx,
+            shutdown_notify,
+        })
     }
 
     async fn run_loop(mut self) {
@@ -140,6 +153,7 @@ impl CoreController {
         if let Some(audio) = &self.audio {
             audio.shutdown();
         }
+        self.shutdown_notify.notify_waiters();
         info!("CoreController shut down cleanly");
     }
 
