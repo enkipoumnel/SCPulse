@@ -220,16 +220,20 @@ fn build_track_list_view<'a>(
     show_filter: bool,
     filter_query: &str,
 ) -> Element<'a, Message> {
-    let filter_lower = filter_query.trim().to_ascii_lowercase();
-    let filtered: Vec<(usize, &'a Track)> = source_tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| {
-            filter_lower.is_empty()
-                || t.title.to_ascii_lowercase().contains(&filter_lower)
-                || t.artist.to_ascii_lowercase().contains(&filter_lower)
-        })
-        .collect();
+    let filter_trimmed = filter_query.trim();
+    let filtered: Vec<(usize, &'a Track)> = if filter_trimmed.is_empty() {
+        source_tracks.iter().enumerate().collect()
+    } else {
+        let filter_lower = filter_trimmed.to_ascii_lowercase();
+        source_tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.title.to_ascii_lowercase().contains(&filter_lower)
+                    || t.artist.to_ascii_lowercase().contains(&filter_lower)
+            })
+            .collect()
+    };
 
     let total_items = filtered.len();
     let total_pages = (total_items + PAGE_SIZE - 1).max(1) / PAGE_SIZE;

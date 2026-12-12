@@ -63,14 +63,8 @@ scpulse-os = { path = "crates/scpulse-os" }
 scpulse-ui = { path = "crates/scpulse-ui" }
 
 [profile.dev]
-# Optimize audio decoding dependencies even in dev mode so playback never stutters during development
-[profile.dev.package.symphonia]
-opt-level = 3
-[profile.dev.package.symphonia-bundle-mp3]
-opt-level = 3
-[profile.dev.package.symphonia-codec-aac]
-opt-level = 3
-[profile.dev.package.rodio]
+# Optimize all external dependencies (tiny-skia SIMD rasterizer, cosmic-text, symphonia, rodio) even in dev mode
+[profile.dev.package."*"]
 opt-level = 3
 
 [profile.release]
