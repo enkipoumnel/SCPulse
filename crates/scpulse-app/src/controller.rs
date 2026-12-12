@@ -249,8 +249,15 @@ impl CoreController {
                     self.start_current_track().await;
                 }
             }
-            PlayerCommand::Seek(_target_ms) => {
-                // Seek support for progressive/cached streams will be expanded in Stage 3
+            PlayerCommand::Seek(target_ms) => {
+                if let Some(audio) = &self.audio {
+                    audio.seek(target_ms);
+                    audio
+                        .telemetry()
+                        .position_ms
+                        .store(target_ms, Ordering::Relaxed);
+                }
+                self.emit_snapshot();
             }
             PlayerCommand::SetVolume(vol) => {
                 self.apply_volume(vol);
@@ -566,8 +573,11 @@ impl CoreController {
         let track_art = track.artwork_small();
         let track_clone = track.clone();
 
-        match self.sc.set_track_like(profile.id, track_id, target_liked).await {
-            Ok(()) => {
+        let remote_res = self.sc.set_track_like(profile.id, track_id, target_liked).await;
+        let captcha_blocked = matches!(remote_res, Err(scpulse_sc::ScError::CaptchaBlocked));
+
+        match remote_res {
+            Ok(()) | Err(scpulse_sc::ScError::CaptchaBlocked) => {
                 if let Some(q_track) = self.queue.get_mut(self.queue_index) {
                     q_track.liked = target_liked;
                 }
@@ -589,6 +599,12 @@ impl CoreController {
                 let _ = self
                     .event_tx
                     .send(CoreEvent::LikesUpdated(self.liked_tracks.clone()));
+
+                if captcha_blocked {
+                    let _ = self.event_tx.send(CoreEvent::Error(
+                        "Saved locally in Likes (SoundCloud blocked remote like with CAPTCHA on this proxy IP)".into(),
+                    ));
+                }
 
                 if self.config.osd_enabled {
                     let prefix = if target_liked { "♥ Liked" } else { "♡ Unliked" };

@@ -88,8 +88,10 @@ pub fn spawn_ram_stream_reader(
     http: reqwest::Client,
     stream_url: String,
     protocol: StreamProtocol,
+    start_ms: u64,
     cancel_flag: Arc<AtomicBool>,
     buffered_ms: Arc<AtomicU64>,
+    actual_start_ms_out: Arc<AtomicU64>,
 ) -> RamChannelReader {
     // Bounded capacity 4 for HLS (~35-40s audio, ~640 KB RAM) or 12 for 64KB progressive chunks (~768 KB RAM)
     let capacity = match protocol {
@@ -102,9 +104,19 @@ pub fn spawn_ram_stream_reader(
     rt_handle.spawn(async move {
         let res = match protocol {
             StreamProtocol::Hls => {
-                prefetch_hls_segments(&http, &stream_url, &tx, &task_cancel, &buffered_ms).await
+                prefetch_hls_segments(
+                    &http,
+                    &stream_url,
+                    start_ms,
+                    &tx,
+                    &task_cancel,
+                    &buffered_ms,
+                    &actual_start_ms_out,
+                )
+                .await
             }
             _ => {
+                actual_start_ms_out.store(0, Ordering::Relaxed);
                 prefetch_progressive(&http, &stream_url, &tx, &task_cancel).await
             }
         };
@@ -128,9 +140,11 @@ pub fn spawn_ram_stream_reader(
 async fn prefetch_hls_segments(
     http: &reqwest::Client,
     m3u8_url: &str,
+    start_ms: u64,
     tx: &mpsc::Sender<Result<Bytes, String>>,
     cancel_flag: &AtomicBool,
     buffered_ms: &AtomicU64,
+    actual_start_ms_out: &AtomicU64,
 ) -> Result<(), String> {
     let m3u8_text = http
         .get(m3u8_url)
@@ -144,10 +158,28 @@ async fn prefetch_hls_segments(
         .map_err(|e| e.to_string())?;
 
     let playlist = parse_m3u8_playlist(&m3u8_text, m3u8_url);
+
+    // Find segment index matching `start_ms` for instant HLS seeking
+    let mut start_idx = 0usize;
+    let mut elapsed_ms = 0u64;
+    if start_ms > 0 {
+        for (idx, seg) in playlist.segments.iter().enumerate() {
+            if elapsed_ms + seg.duration_ms > start_ms {
+                start_idx = idx;
+                break;
+            }
+            elapsed_ms = elapsed_ms.saturating_add(seg.duration_ms);
+            start_idx = idx;
+        }
+    }
+    actual_start_ms_out.store(elapsed_ms, Ordering::Relaxed);
+
     debug!(
-        "Loaded HLS playlist with {} segments (init_map={})",
+        "Loaded HLS playlist with {} segments (init_map={}, seek_seg={} @ {}ms)",
         playlist.segments.len(),
-        playlist.init_segment_url.is_some()
+        playlist.init_segment_url.is_some(),
+        start_idx,
+        elapsed_ms
     );
 
     if let Some(init_url) = &playlist.init_segment_url {
@@ -160,8 +192,8 @@ async fn prefetch_hls_segments(
         }
     }
 
-    let mut total_buffered_ms = 0u64;
-    for seg in &playlist.segments {
+    let mut total_buffered_ms = elapsed_ms;
+    for seg in playlist.segments.iter().skip(start_idx) {
         if cancel_flag.load(Ordering::Relaxed) {
             return Ok(());
         }

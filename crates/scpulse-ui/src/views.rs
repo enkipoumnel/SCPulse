@@ -1,8 +1,8 @@
 use crate::theme;
 use crate::{ActiveTab, Message, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, progress_bar, row, scrollable, slider, text,
-    text_input, toggler,
+    button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
+    toggler,
 };
 use iced::{Alignment, Element, Length};
 use scpulse_core::{format_duration_ms, OsdCorner, PlaybackStatus, RepeatMode, Track};
@@ -83,27 +83,27 @@ fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
             Message::SelectTab(ActiveTab::Likes),
         ),
         nav_item(
-            format!("☰  Playlists ({})", app.playlists.len()),
+            format!("Playlists ({})", app.playlists.len()),
             app.active_tab == ActiveTab::Playlists,
             Message::SelectTab(ActiveTab::Playlists),
         ),
         nav_item(
-            "⚡  Stream Feed".to_string(),
+            "Stream Feed".to_string(),
             app.active_tab == ActiveTab::Stream,
             Message::SelectTab(ActiveTab::Stream),
         ),
         nav_item(
-            format!("🔍  Search ({})", app.search_results.len()),
+            format!("Search ({})", app.search_results.len()),
             app.active_tab == ActiveTab::Search,
             Message::SelectTab(ActiveTab::Search),
         ),
         nav_item(
-            format!("🕒  History ({})", app.history_tracks.len()),
+            format!("History ({})", app.history_tracks.len()),
             app.active_tab == ActiveTab::History,
             Message::SelectTab(ActiveTab::History),
         ),
         nav_item(
-            "⚙  Settings".to_string(),
+            "Settings".to_string(),
             app.active_tab == ActiveTab::Settings,
             Message::SelectTab(ActiveTab::Settings),
         ),
@@ -251,13 +251,13 @@ fn build_track_list_view<'a>(
     if total_items > 0 {
         header_row = header_row
             .push(
-                button(text("▶ Play All").size(13))
+                button(text("Play All").size(13))
                     .on_press(Message::PlayActiveListFrom(0))
                     .padding([7, 14])
                     .style(theme::primary_button),
             )
             .push(
-                button(text("🔀 Shuffle").size(13))
+                button(text("Shuffle").size(13))
                     .on_press(Message::ShufflePlayActiveList)
                     .padding([7, 12])
                     .style(theme::subtle_button),
@@ -266,7 +266,7 @@ fn build_track_list_view<'a>(
 
     if app.active_tab == ActiveTab::Likes || app.active_tab == ActiveTab::Stream {
         header_row = header_row.push(
-            button(text("↻ Sync").size(13))
+            button(text("Sync").size(13))
                 .on_press(Message::SyncAccount)
                 .padding([7, 12])
                 .style(theme::subtle_button),
@@ -305,7 +305,7 @@ fn build_track_list_view<'a>(
     for (display_idx, (orig_idx, track)) in filtered[start..end].iter().enumerate() {
         let is_current = current_track_id == Some(track.id);
         let idx_label = if is_current {
-            "▶".to_string()
+            ">".to_string()
         } else {
             format!("{}", start + display_idx + 1)
         };
@@ -392,7 +392,7 @@ fn build_playlists_view(app: &ScPulseUi) -> Element<'_, Message> {
     let header = row![
         text(format!("Playlists ({})", app.playlists.len())).size(20),
         horizontal_space(),
-        button(text("↻ Sync").size(13))
+        button(text("Sync").size(13))
             .on_press(Message::SyncAccount)
             .padding([7, 12])
             .style(theme::subtle_button),
@@ -610,35 +610,35 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let play_icon = match app.snapshot.status {
-        PlaybackStatus::Playing => "⏸",
-        PlaybackStatus::Buffering => "…",
-        _ => "▶",
+        PlaybackStatus::Playing => "||",
+        PlaybackStatus::Buffering => "...",
+        _ => "|>",
     };
 
     let repeat_label = match app.snapshot.repeat {
-        RepeatMode::Off => "🔁",
-        RepeatMode::All => "🔁 All",
-        RepeatMode::One => "🔂 1",
+        RepeatMode::Off => "RPT",
+        RepeatMode::All => "RPT ALL",
+        RepeatMode::One => "RPT 1",
     };
 
     let controls_row = row![
-        button(text("🔀").size(14))
+        button(text("SHF").size(11))
             .on_press(Message::ToggleShuffle)
             .padding([5, 8])
             .style(theme::ghost_icon_button(app.snapshot.shuffle)),
-        button(text("|◄").size(14))
+        button(text("|<").size(13))
             .on_press(Message::Previous)
             .padding([6, 10])
             .style(theme::subtle_button),
-        button(text(play_icon).size(16))
+        button(text(play_icon).size(14))
             .on_press(Message::TogglePlayPause)
             .padding([6, 16])
             .style(theme::primary_button),
-        button(text("►|").size(14))
+        button(text(">|").size(13))
             .on_press(Message::Next)
             .padding([6, 10])
             .style(theme::subtle_button),
-        button(text(repeat_label).size(13))
+        button(text(repeat_label).size(11))
             .on_press(Message::CycleRepeat)
             .padding([5, 8])
             .style(theme::ghost_icon_button(
@@ -648,20 +648,27 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let pos_ms = app.display_position_ms.min(duration_ms.max(1));
-    let progress_ratio = if duration_ms > 0 {
-        (pos_ms as f32 / duration_ms as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let max_ms = duration_ms.max(1);
+    let active_pos_ms = app
+        .seek_preview_ms
+        .unwrap_or(app.display_position_ms)
+        .min(max_ms);
+
+    let seek_slider = slider(
+        0.0..=(max_ms as f32),
+        active_pos_ms as f32,
+        Message::SeekDragging,
+    )
+    .on_release(Message::SeekCommit)
+    .step(1000.0_f32)
+    .width(Length::Fill)
+    .style(theme::volume_slider);
 
     let progress_row = row![
-        text(format_duration_ms(pos_ms))
+        text(format_duration_ms(active_pos_ms))
             .size(11)
             .color(theme::TEXT_MUTED),
-        progress_bar(0.0..=1.0, progress_ratio)
-            .height(Length::Fixed(5.0))
-            .style(theme::orange_progress),
+        seek_slider,
         text(format_duration_ms(duration_ms))
             .size(11)
             .color(theme::TEXT_MUTED),
@@ -677,7 +684,7 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
 
     let vol_pct = (app.snapshot.volume * 100.0).round() as u32;
     let right_volume = row![
-        text(format!("🔊 {vol_pct:>3}%"))
+        text(format!("VOL {vol_pct:>3}%"))
             .size(12)
             .color(theme::TEXT_MUTED),
         slider(0.0..=1.0, app.snapshot.volume, Message::VolumeChanged)

@@ -25,6 +25,8 @@ pub enum ScError {
     Unauthorized(u16),
     #[error("SoundCloud API returned status {status}: {body}")]
     ApiStatus { status: u16, body: String },
+    #[error("SoundCloud blocked write action with anti-bot CAPTCHA on this IP")]
+    CaptchaBlocked,
     #[error("Track '{0}' has no compatible pure-Rust stream (MP3/AAC) or is geo-blocked")]
     NoCompatibleStream(String),
     #[error("Invalid URL or resource type: {0}")]
@@ -426,6 +428,9 @@ impl SoundCloudClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
+            if status == 403 && body.contains("captcha-delivery.com") {
+                return Err(ScError::CaptchaBlocked);
+            }
             return Err(ScError::ApiStatus { status, body });
         }
         Ok(())

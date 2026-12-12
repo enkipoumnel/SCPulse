@@ -24,7 +24,9 @@ enum WorkerMsg {
         stream_url: String,
         protocol: StreamProtocol,
         mime_type: String,
+        start_ms: u64,
     },
+    Seek(u64),
     Pause,
     Resume,
     Stop,
@@ -84,6 +86,7 @@ impl AudioEngine {
 
                 let mut active_sink: Option<Sink> = None;
                 let mut active_cancel: Option<Arc<AtomicBool>> = None;
+                let mut current_stream: Option<(String, StreamProtocol, String)> = None;
                 let mut current_linear_vol = initial_volume.clamp(0.0, 1.0);
 
                 while let Some(msg) = rx.blocking_recv() {
@@ -92,8 +95,9 @@ impl AudioEngine {
                             stream_url,
                             protocol,
                             mime_type,
+                            start_ms,
                         } => {
-                            // Cancel previous stream downloader immediately
+                            current_stream = Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
                             if let Some(prev_cancel) = active_cancel.take() {
                                 prev_cancel.store(true, Ordering::Relaxed);
                             }
@@ -101,23 +105,27 @@ impl AudioEngine {
                                 prev_sink.stop();
                             }
 
-                            position_ms.store(0, Ordering::Relaxed);
-                            buffered_ms.store(0, Ordering::Relaxed);
+                            position_ms.store(start_ms, Ordering::Relaxed);
+                            buffered_ms.store(start_ms, Ordering::Relaxed);
                             track_finished.store(false, Ordering::Relaxed);
 
                             let cancel_flag = Arc::new(AtomicBool::new(false));
+                            let base_offset_ms = Arc::new(AtomicU64::new(start_ms));
                             let reader = spawn_ram_stream_reader(
                                 &rt_handle,
                                 http.clone(),
                                 stream_url,
                                 protocol,
+                                start_ms,
                                 cancel_flag.clone(),
                                 buffered_ms.clone(),
+                                base_offset_ms.clone(),
                             );
 
                             match SymphoniaStreamSource::try_new(
                                 reader,
                                 &mime_type,
+                                base_offset_ms,
                                 position_ms.clone(),
                                 cancel_flag.clone(),
                                 track_finished.clone(),
@@ -137,6 +145,61 @@ impl AudioEngine {
                                 Err(err) => {
                                     error!("Stream decode initialization failed: {err}");
                                     cancel_flag.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        WorkerMsg::Seek(target_ms) => {
+                            if let Some((stream_url, protocol, mime_type)) = current_stream.clone() {
+                                let was_paused = active_sink.as_ref().is_some_and(|s| s.is_paused());
+                                if let Some(prev_cancel) = active_cancel.take() {
+                                    prev_cancel.store(true, Ordering::Relaxed);
+                                }
+                                if let Some(prev_sink) = active_sink.take() {
+                                    prev_sink.stop();
+                                }
+
+                                position_ms.store(target_ms, Ordering::Relaxed);
+                                buffered_ms.store(target_ms, Ordering::Relaxed);
+                                track_finished.store(false, Ordering::Relaxed);
+
+                                let cancel_flag = Arc::new(AtomicBool::new(false));
+                                let base_offset_ms = Arc::new(AtomicU64::new(target_ms));
+                                let reader = spawn_ram_stream_reader(
+                                    &rt_handle,
+                                    http.clone(),
+                                    stream_url,
+                                    protocol,
+                                    target_ms,
+                                    cancel_flag.clone(),
+                                    buffered_ms.clone(),
+                                    base_offset_ms.clone(),
+                                );
+
+                                match SymphoniaStreamSource::try_new(
+                                    reader,
+                                    &mime_type,
+                                    base_offset_ms,
+                                    position_ms.clone(),
+                                    cancel_flag.clone(),
+                                    track_finished.clone(),
+                                ) {
+                                    Ok(source) => {
+                                        if let Ok(sink) = Sink::try_new(&stream_handle) {
+                                            sink.set_volume(perceptual_volume(current_linear_vol));
+                                            sink.append(source);
+                                            if was_paused {
+                                                sink.pause();
+                                            } else {
+                                                sink.play();
+                                            }
+                                            active_sink = Some(sink);
+                                            active_cancel = Some(cancel_flag);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        error!("Seek decode error: {err}");
+                                        cancel_flag.store(true, Ordering::Relaxed);
+                                    }
                                 }
                             }
                         }
@@ -203,8 +266,13 @@ impl AudioEngine {
                 stream_url,
                 protocol,
                 mime_type,
+                start_ms: 0,
             })
             .map_err(|_| AudioError::WorkerDisconnected)
+    }
+
+    pub fn seek(&self, target_ms: u64) {
+        let _ = self.tx.send(WorkerMsg::Seek(target_ms));
     }
 
     pub fn pause(&self) {

@@ -57,6 +57,8 @@ pub enum Message {
     CycleRepeat,
     ToggleLikeCurrent,
     VolumeChanged(f32),
+    SeekDragging(f32),
+    SeekCommit,
 
     // Account & Settings
     LoginWithWebView,
@@ -112,6 +114,7 @@ pub struct ScPulseUi {
 
     snapshot: PlayerSnapshot,
     display_position_ms: u64,
+    seek_preview_ms: Option<u64>,
 }
 
 impl ScPulseUi {
@@ -146,6 +149,7 @@ impl ScPulseUi {
                 ..Default::default()
             },
             display_position_ms: 0,
+            seek_preview_ms: None,
         };
 
         if start_minimized {
@@ -310,6 +314,17 @@ impl ScPulseUi {
             Message::VolumeChanged(v) => {
                 self.snapshot.volume = v;
                 let _ = self.cmd_tx.send(PlayerCommand::SetVolume(v));
+                Task::none()
+            }
+            Message::SeekDragging(ms_f32) => {
+                self.seek_preview_ms = Some(ms_f32.max(0.0) as u64);
+                Task::none()
+            }
+            Message::SeekCommit => {
+                if let Some(target_ms) = self.seek_preview_ms.take() {
+                    self.display_position_ms = target_ms;
+                    let _ = self.cmd_tx.send(PlayerCommand::Seek(target_ms));
+                }
                 Task::none()
             }
             Message::LoginWithWebView => {

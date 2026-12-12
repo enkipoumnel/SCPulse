@@ -1,4 +1,4 @@
-use iced::widget::{button, container, progress_bar, scrollable, slider, text_input};
+use iced::widget::{button, container, scrollable, slider, text_input};
 use iced::{Background, Border, Color, Theme};
 
 pub const BG_APP: Color = Color::from_rgb(13.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0);
@@ -206,17 +206,6 @@ pub fn dark_input(_theme: &Theme, status: text_input::Status) -> text_input::Sty
         placeholder: TEXT_MUTED,
         value: TEXT_PRIMARY,
         selection: ACCENT_ORANGE,
-    }
-}
-
-pub fn orange_progress(_theme: &Theme) -> progress_bar::Style {
-    progress_bar::Style {
-        background: Background::Color(BG_HOVER),
-        bar: Background::Color(ACCENT_ORANGE),
-        border: Border {
-            radius: 3.0.into(),
-            ..Default::default()
-        },
     }
 }
 

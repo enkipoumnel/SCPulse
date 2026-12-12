@@ -34,6 +34,7 @@ pub struct SymphoniaStreamSource {
     samples: Vec<f32>,
     sample_idx: usize,
     emitted_frames: u64,
+    base_offset_ms: Arc<AtomicU64>,
     position_ms: Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
     finished_flag: Arc<AtomicBool>,
@@ -43,6 +44,7 @@ impl SymphoniaStreamSource {
     pub fn try_new<R>(
         reader: R,
         mime_type: &str,
+        base_offset_ms: Arc<AtomicU64>,
         position_ms: Arc<AtomicU64>,
         cancel_flag: Arc<AtomicBool>,
         finished_flag: Arc<AtomicBool>,
@@ -102,6 +104,7 @@ impl SymphoniaStreamSource {
             samples: Vec::with_capacity(4096),
             sample_idx: 0,
             emitted_frames: 0,
+            base_offset_ms,
             position_ms,
             cancel_flag,
             finished_flag,
@@ -198,8 +201,10 @@ impl Iterator for SymphoniaStreamSource {
             self.emitted_frames += 1;
             // Update atomic millisecond counter every ~1024 frames (~23ms) to avoid atomic cache contention
             if (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {
-                let ms = (self.emitted_frames * 1000) / (self.sample_rate as u64);
-                self.position_ms.store(ms, Ordering::Relaxed);
+                let decoded_ms = (self.emitted_frames * 1000) / (self.sample_rate as u64);
+                let base_ms = self.base_offset_ms.load(Ordering::Relaxed);
+                self.position_ms
+                    .store(base_ms.saturating_add(decoded_ms), Ordering::Relaxed);
             }
         }
 
