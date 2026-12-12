@@ -7,4 +7,8 @@ license.workspace = true
 [dependencies]
 scpulse-core.workspace = true
 tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
+souvlaki.workspace = true
+windows-sys.workspace = true

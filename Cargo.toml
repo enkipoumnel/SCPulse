@@ -16,7 +16,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # Async runtime (constrained to 1-2 worker threads at startup for gaming CPU safety)
-tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util", "signal"] }
 
 # Networking (uses native Windows SChannel TLS: 0 KB TLS bloat, hardware AES-NI, no OpenSSL/CMake needed)
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "stream", "gzip", "system-proxy", "socks", "http2"] }
@@ -40,6 +40,17 @@ keyring = { version = "3.6", features = ["windows-native"] }
 # Pure-Rust Audio Decoding & Windows WASAPI Playback
 rodio = { version = "0.20", default-features = false, features = ["symphonia-mp3", "symphonia-aac", "symphonia-isomp4"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "pcm"] }
+
+# Windows OS Gaming Integrations (SMTC / Win32 Tray, Hotkeys, Click-Through OSD)
+souvlaki = "0.8"
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+] }
 
 # Internal workspace crates
 scpulse-core = { path = "crates/scpulse-core" }

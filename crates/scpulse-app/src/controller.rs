@@ -513,6 +513,24 @@ impl CoreController {
             audio.set_volume(clamped);
         }
         let _ = self.db.save_config(&self.config);
+        if self.config.osd_enabled {
+            let pct = (clamped * 100.0).round() as u32;
+            let subtitle = self
+                .queue
+                .get(self.queue_index)
+                .map(|t| format!("{} — {}", t.artist, t.title))
+                .unwrap_or_else(|| "SCPulse Audio".into());
+            let liked = self
+                .queue
+                .get(self.queue_index)
+                .is_some_and(|t| t.liked);
+            let _ = self.event_tx.send(CoreEvent::ShowOsdToast {
+                title: format!("🔊 Volume: {pct}%"),
+                subtitle,
+                artwork_url: None,
+                liked,
+            });
+        }
         self.emit_snapshot();
     }
 

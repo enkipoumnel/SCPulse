@@ -28,11 +28,11 @@ fn main() -> Result<()> {
 async fn async_main() -> Result<()> {
     let _ = scpulse_ui::ui_crate_ready();
     let db = LocalDb::open_default()?;
+    let config = db.load_config();
     let cached_profile = db.load_profile();
     let cached_likes = db.load_liked_tracks();
 
     let core = CoreController::spawn(db.clone())?;
-    scpulse_os::spawn_os_integrations_stub(core.cmd_tx.clone(), core.subscribe()).await;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let subcmd = args.first().map(|s| s.as_str()).unwrap_or("help");
@@ -177,6 +177,12 @@ async fn async_main() -> Result<()> {
                 println!("No cached Likes yet. Run `scpulse login` first!");
                 return Ok(());
             }
+            let _os_guard = scpulse_os::spawn_os_integrations(
+                config,
+                core.cmd_tx.clone(),
+                core.subscribe(),
+                core.subscribe(),
+            );
             println!(
                 "Playing {} cached SoundCloud Likes for {}...",
                 cached_likes.len(),
@@ -184,11 +190,43 @@ async fn async_main() -> Result<()> {
                     .map(|p| p.username)
                     .unwrap_or_else(|| "Account".into())
             );
+            println!("Gaming hotkeys active: Ctrl+Alt+Space (Play/Pause), Ctrl+Alt+Arrows (Next/Prev/Vol), Ctrl+Alt+L (Like)");
             core.send(PlayerCommand::PlayQueue {
                 tracks: cached_likes,
                 start_index: 0,
             });
             run_interactive_console(&core).await;
+        }
+        "daemon" | "game" => {
+            let _os_guard = scpulse_os::spawn_os_integrations(
+                config,
+                core.cmd_tx.clone(),
+                core.subscribe(),
+                core.subscribe(),
+            );
+            println!("SCPulse Gaming Daemon active in System Tray (0% GPU).");
+            println!("Hotkeys: Ctrl+Alt+Space (Play/Pause) | Ctrl+Alt+Right/Left (Next/Prev) | Ctrl+Alt+Up/Down (Vol) | Ctrl+Alt+L (Like)");
+            println!("Use System Tray icon -> Quit SCPulse (or Ctrl+C) to exit.");
+            if !cached_likes.is_empty() {
+                core.send(PlayerCommand::PlayQueue {
+                    tracks: cached_likes,
+                    start_index: 0,
+                });
+            }
+            let mut rx = core.subscribe();
+            loop {
+                tokio::select! {
+                    res = rx.recv() => {
+                        if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                            break;
+                        }
+                    }
+                    _ = tokio::signal::ctrl_c() => {
+                        core.send(PlayerCommand::Shutdown);
+                        break;
+                    }
+                }
+            }
         }
         "play" => {
             let target = args[1..].join(" ");
@@ -196,6 +234,13 @@ async fn async_main() -> Result<()> {
                 eprintln!("Usage: scpulse play <SoundCloud URL or search query>");
                 return Ok(());
             }
+
+            let _os_guard = scpulse_os::spawn_os_integrations(
+                config,
+                core.cmd_tx.clone(),
+                core.subscribe(),
+                core.subscribe(),
+            );
 
             if target.starts_with("http://") || target.starts_with("https://") {
                 core.send(PlayerCommand::ResolveUrl(target));
@@ -226,8 +271,8 @@ async fn async_main() -> Result<()> {
             run_interactive_console(&core).await;
         }
         _ => {
-            info!("SCPulse Stage 1 Core Engine ready.");
-            println!("SCPulse — Ultra-Light Gaming SoundCloud Player (Stage 1 Core)");
+            info!("SCPulse Stage 2 Gaming Core ready.");
+            println!("SCPulse — Ultra-Light Gaming SoundCloud Player (Stage 2: OS Integrations Active)");
             if let Some(p) = cached_profile {
                 println!(
                     "Account: {} ({} cached likes)",
@@ -238,10 +283,11 @@ async fn async_main() -> Result<()> {
                 println!("Account: Not signed in yet (`scpulse login`)");
             }
             println!("\nCommands:");
-            println!("  scpulse login                 Sign in via temporary WebView2 window (0 MB left in RAM)");
+            println!("  scpulse login                 Sign in via temporary Chromium window (0 MB left in RAM)");
             println!("  scpulse token <oauth_token>   Sign in manually with SoundCloud oauth_token");
             println!("  scpulse sync                  Refresh SoundCloud Likes & Playlists cache");
-            println!("  scpulse likes                 Stream your Liked Tracks immediately");
+            println!("  scpulse likes                 Stream your Liked Tracks + Tray/Hotkeys/SMTC/OSD/Discord");
+            println!("  scpulse daemon                Run headless Gaming Mode in System Tray (auto-plays Likes)");
             println!("  scpulse search <query>        Search SoundCloud tracks");
             println!("  scpulse play <url or query>   Stream a URL, playlist, or search query");
             println!("  scpulse proxy <url|system>    Set dedicated proxy (or auto Windows System Proxy)");
@@ -280,8 +326,9 @@ async fn run_interactive_console(core: &CoreHandle) {
         }
     });
 
+    let mut shutdown_rx = core.subscribe();
     let cmd_tx = core.cmd_tx.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    let stdin_task = tokio::task::spawn_blocking(move || {
         let stdin = io::stdin();
         for line in stdin.lock().lines().map_while(Result::ok) {
             match line.trim() {
@@ -310,6 +357,22 @@ async fn run_interactive_console(core: &CoreHandle) {
                 _ => {}
             }
         }
-    })
-    .await;
+    });
+
+    let wait_shutdown = async move {
+        loop {
+            match shutdown_rx.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+
+    tokio::select! {
+        _ = stdin_task => {}
+        _ = wait_shutdown => {}
+        _ = tokio::signal::ctrl_c() => {
+            core.send(PlayerCommand::Shutdown);
+        }
+    }
 }
