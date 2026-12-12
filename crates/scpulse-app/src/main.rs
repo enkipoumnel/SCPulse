@@ -3,8 +3,10 @@ mod controller;
 use anyhow::Result;
 use controller::{CoreController, CoreHandle};
 use scpulse_core::{CoreEvent, LocalDb, PlayerCommand};
+use scpulse_os::UiSignal;
+use scpulse_ui::{GuiLaunchArgs, UiWindowCommand};
 use std::io::{self, BufRead, Write};
-use tracing::info;
+use tokio::sync::mpsc;
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -22,19 +24,84 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
 
-    runtime.block_on(async_main())
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let subcmd = args.first().map(|s| s.as_str()).unwrap_or("gui");
+
+    match subcmd {
+        "gui" | "tray" => {
+            let start_minimized = subcmd == "tray";
+            run_gui_app(&runtime, start_minimized)
+        }
+        _ => runtime.block_on(async_cli_main(args)),
+    }
 }
 
-async fn async_main() -> Result<()> {
-    let _ = scpulse_ui::ui_crate_ready();
+fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Result<()> {
+    let db = LocalDb::open_default()?;
+    let config = db.load_config();
+    let cached_profile = db.load_profile();
+    let cached_likes = db.load_liked_tracks();
+    let cached_playlists = db.load_playlists();
+    let cached_history = db.load_history();
+
+    let (core, _os_guard, ui_cmd_rx) = runtime.block_on(async {
+        let core = CoreController::spawn(db.clone())?;
+
+        // Bridge scpulse-os Tray UiSignal -> scpulse-ui UiWindowCommand
+        let (os_ui_tx, mut os_ui_rx) = mpsc::unbounded_channel::<UiSignal>();
+        let (ui_cmd_tx, ui_cmd_rx) = mpsc::unbounded_channel::<UiWindowCommand>();
+        tokio::spawn(async move {
+            while let Some(sig) = os_ui_rx.recv().await {
+                let mapped = match sig {
+                    UiSignal::OpenOrFocusWindow => UiWindowCommand::OpenOrFocus,
+                    UiSignal::ExitApp => UiWindowCommand::Exit,
+                };
+                if ui_cmd_tx.send(mapped).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let os_guard = scpulse_os::spawn_os_integrations(
+            config.clone(),
+            core.cmd_tx.clone(),
+            core.subscribe(),
+            core.subscribe(),
+            Some(os_ui_tx),
+        );
+
+        Ok::<_, anyhow::Error>((core, os_guard, ui_cmd_rx))
+    })?;
+
+    let launch_args = GuiLaunchArgs {
+        db,
+        config,
+        username: cached_profile.map(|p| p.username),
+        liked_tracks: cached_likes,
+        playlists: cached_playlists,
+        history_tracks: cached_history,
+        cmd_tx: core.cmd_tx.clone(),
+        event_tx: core.event_tx.clone(),
+        ui_cmd_rx,
+        start_minimized,
+    };
+
+    // Run native zero-VRAM iced::daemon on main thread (blocks until Quit SCPulse)
+    let gui_res = scpulse_ui::run_gui(launch_args);
+    core.send(PlayerCommand::Shutdown);
+    if let Err(err) = gui_res {
+        anyhow::bail!("GUI error: {err}");
+    }
+    Ok(())
+}
+
+async fn async_cli_main(args: Vec<String>) -> Result<()> {
     let db = LocalDb::open_default()?;
     let config = db.load_config();
     let cached_profile = db.load_profile();
     let cached_likes = db.load_liked_tracks();
 
     let core = CoreController::spawn(db.clone())?;
-
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let subcmd = args.first().map(|s| s.as_str()).unwrap_or("help");
 
     match subcmd {
@@ -182,6 +249,7 @@ async fn async_main() -> Result<()> {
                 core.cmd_tx.clone(),
                 core.subscribe(),
                 core.subscribe(),
+                None,
             );
             println!(
                 "Playing {} cached SoundCloud Likes for {}...",
@@ -203,6 +271,7 @@ async fn async_main() -> Result<()> {
                 core.cmd_tx.clone(),
                 core.subscribe(),
                 core.subscribe(),
+                None,
             );
             println!("SCPulse Gaming Daemon active in System Tray (0% GPU).");
             println!("Hotkeys: Ctrl+Alt+Space (Play/Pause) | Ctrl+Alt+Right/Left (Next/Prev) | Ctrl+Alt+Up/Down (Vol) | Ctrl+Alt+L (Like)");
@@ -232,6 +301,7 @@ async fn async_main() -> Result<()> {
                 core.cmd_tx.clone(),
                 core.subscribe(),
                 core.subscribe(),
+                None,
             );
 
             if target.starts_with("http://") || target.starts_with("https://") {
@@ -263,8 +333,7 @@ async fn async_main() -> Result<()> {
             run_interactive_console(&core).await;
         }
         _ => {
-            info!("SCPulse Stage 2 Gaming Core ready.");
-            println!("SCPulse — Ultra-Light Gaming SoundCloud Player (Stage 2: OS Integrations Active)");
+            println!("SCPulse — Ultra-Light Gaming SoundCloud Player (Stage 3: Native Zero-VRAM GUI)");
             if let Some(p) = cached_profile {
                 println!(
                     "Account: {} ({} cached likes)",
@@ -275,11 +344,13 @@ async fn async_main() -> Result<()> {
                 println!("Account: Not signed in yet (`scpulse login`)");
             }
             println!("\nCommands:");
+            println!("  scpulse                       Launch Native Zero-VRAM GUI (tiny-skia) + System Tray");
+            println!("  scpulse tray                  Launch minimized directly into Game Mode (Tray)");
+            println!("  scpulse daemon                Run pure headless Gaming Mode (auto-plays Likes)");
             println!("  scpulse login                 Sign in via temporary Chromium window (0 MB left in RAM)");
             println!("  scpulse token <oauth_token>   Sign in manually with SoundCloud oauth_token");
             println!("  scpulse sync                  Refresh SoundCloud Likes & Playlists cache");
-            println!("  scpulse likes                 Stream your Liked Tracks + Tray/Hotkeys/SMTC/OSD/Discord");
-            println!("  scpulse daemon                Run headless Gaming Mode in System Tray (auto-plays Likes)");
+            println!("  scpulse likes                 Stream your Liked Tracks in CLI mode");
             println!("  scpulse search <query>        Search SoundCloud tracks");
             println!("  scpulse play <url or query>   Stream a URL, playlist, or search query");
             println!("  scpulse proxy <url|system>    Set dedicated proxy (or auto Windows System Proxy)");

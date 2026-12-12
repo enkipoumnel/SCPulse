@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 42;
 
+pub const MENU_OPEN_UI: usize = 2000;
 pub const MENU_PLAY_PAUSE: usize = 2001;
 pub const MENU_NEXT: usize = 2002;
 pub const MENU_PREV: usize = 2003;
@@ -72,6 +73,7 @@ impl SystemTray {
         AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, header.as_ptr());
         AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
 
+        let m_open = to_wide("Open SCPulse Window");
         let m_play = to_wide("Play / Pause\tCtrl+Alt+Space");
         let m_next = to_wide("Next Track\tCtrl+Alt+Right");
         let m_prev = to_wide("Previous Track\tCtrl+Alt+Left");
@@ -79,6 +81,8 @@ impl SystemTray {
         let m_sync = to_wide("Sync SoundCloud Account");
         let m_quit = to_wide("Quit SCPulse");
 
+        AppendMenuW(hmenu, MF_STRING, MENU_OPEN_UI, m_open.as_ptr());
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(hmenu, MF_STRING, MENU_PLAY_PAUSE, m_play.as_ptr());
         AppendMenuW(hmenu, MF_STRING, MENU_NEXT, m_next.as_ptr());
         AppendMenuW(hmenu, MF_STRING, MENU_PREV, m_prev.as_ptr());

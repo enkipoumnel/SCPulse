@@ -1,6 +1,523 @@
-//! Native zero-VRAM Rust GUI (`iced` daemon + `tiny-skia` software renderer, Stage 3).
-//! Destroys all window surfaces when closed to tray for 0.0% GPU usage during gameplay.
+mod theme;
+mod views;
 
-pub fn ui_crate_ready() -> bool {
-    true
+use futures_util::SinkExt;
+use iced::{window, Element, Size, Subscription, Task, Theme};
+use scpulse_core::{
+    AppConfig, CoreEvent, LocalDb, OsdCorner, PlaybackStatus, PlayerCommand, PlayerSnapshot,
+    Playlist, RepeatMode, Track,
+};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+use tracing::info;
+
+/// Commands from the Windows System Tray into the `iced` daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiWindowCommand {
+    OpenOrFocus,
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTab {
+    Likes,
+    Playlists,
+    PlaylistDetail(usize),
+    Stream,
+    Search,
+    History,
+    Settings,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    WindowOpened(window::Id),
+    WindowCloseRequested(window::Id),
+    UiCommand(UiWindowCommand),
+    CoreEvent(CoreEvent),
+    ProgressTick,
+
+    // Navigation & Search
+    SelectTab(ActiveTab),
+    SearchQueryChanged(String),
+    SubmitSearch,
+    LikesFilterChanged(String),
+    SetPage(usize),
+    EnterGameMode,
+    DismissBanner,
+
+    // Playback Controls
+    PlayActiveListFrom(usize),
+    ShufflePlayActiveList,
+    TogglePlayPause,
+    Next,
+    Previous,
+    ToggleShuffle,
+    CycleRepeat,
+    ToggleLikeCurrent,
+    VolumeChanged(f32),
+
+    // Account & Settings
+    LoginWithWebView,
+    ManualTokenChanged(String),
+    SubmitManualToken,
+    Logout,
+    SyncAccount,
+    ProxyInputChanged(String),
+    SaveProxy,
+    ToggleAutoplay(bool),
+    ToggleOsd(bool),
+    SetOsdCorner(OsdCorner),
+    ToggleDiscordRpc(bool),
+}
+
+pub struct GuiLaunchArgs {
+    pub db: LocalDb,
+    pub config: AppConfig,
+    pub username: Option<String>,
+    pub liked_tracks: Vec<Track>,
+    pub playlists: Vec<Playlist>,
+    pub history_tracks: Vec<Track>,
+    pub cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
+    pub event_tx: broadcast::Sender<CoreEvent>,
+    pub ui_cmd_rx: mpsc::UnboundedReceiver<UiWindowCommand>,
+    pub start_minimized: bool,
+}
+
+pub struct ScPulseUi {
+    db: LocalDb,
+    config: AppConfig,
+    cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
+    event_tx: broadcast::Sender<CoreEvent>,
+    ui_cmd_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<UiWindowCommand>>>>,
+
+    main_window: Option<window::Id>,
+    active_tab: ActiveTab,
+    list_page: usize,
+
+    username: Option<String>,
+    liked_tracks: Vec<Track>,
+    playlists: Vec<Playlist>,
+    stream_feed: Vec<Track>,
+    search_results: Vec<Track>,
+    history_tracks: Vec<Track>,
+
+    search_query: String,
+    last_search_query: String,
+    likes_filter: String,
+    manual_token_input: String,
+    proxy_input: String,
+    status_banner: Option<String>,
+
+    snapshot: PlayerSnapshot,
+    display_position_ms: u64,
+}
+
+impl ScPulseUi {
+    fn boot(args: GuiLaunchArgs) -> (Self, Task<Message>) {
+        let proxy_input = args.config.proxy_url.clone().unwrap_or_default();
+        let initial_vol = args.config.volume;
+        let start_minimized = args.start_minimized;
+
+        let mut app = Self {
+            db: args.db,
+            config: args.config,
+            cmd_tx: args.cmd_tx,
+            event_tx: args.event_tx,
+            ui_cmd_rx: Arc::new(Mutex::new(Some(args.ui_cmd_rx))),
+            main_window: None,
+            active_tab: ActiveTab::Likes,
+            list_page: 0,
+            username: args.username,
+            liked_tracks: args.liked_tracks,
+            playlists: args.playlists,
+            stream_feed: Vec::new(),
+            search_results: Vec::new(),
+            history_tracks: args.history_tracks,
+            search_query: String::new(),
+            last_search_query: String::new(),
+            likes_filter: String::new(),
+            manual_token_input: String::new(),
+            proxy_input,
+            status_banner: None,
+            snapshot: PlayerSnapshot {
+                volume: initial_vol,
+                ..Default::default()
+            },
+            display_position_ms: 0,
+        };
+
+        if start_minimized {
+            (app, Task::none())
+        } else {
+            let (id, open_task) = open_main_window();
+            app.main_window = Some(id);
+            (app, open_task.map(Message::WindowOpened))
+        }
+    }
+
+    fn title(&self, _id: window::Id) -> String {
+        match &self.snapshot.current_track {
+            Some(t) => format!("SCPulse — {} — {}", t.artist, t.title),
+            None => "SCPulse — Ultra-Light Gaming SoundCloud Player".to_string(),
+        }
+    }
+
+    fn theme(&self, _id: window::Id) -> Theme {
+        Theme::Dark
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::WindowOpened(id) => {
+                self.main_window = Some(id);
+                Task::none()
+            }
+            Message::WindowCloseRequested(id) => {
+                if self.config.game_mode_destroy_ui_on_close {
+                    // Destroy window completely -> 0% GPU & minimal RAM in System Tray!
+                    self.main_window = None;
+                    info!("Entered Game Mode (UI window destroyed; click Tray icon to reopen)");
+                    window::close(id)
+                } else {
+                    let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
+                    iced::exit()
+                }
+            }
+            Message::EnterGameMode => {
+                if let Some(id) = self.main_window.take() {
+                    info!("Entered Game Mode (UI window destroyed; 0% GPU)");
+                    window::close(id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::UiCommand(UiWindowCommand::OpenOrFocus) => {
+                if let Some(id) = self.main_window {
+                    window::gain_focus(id)
+                } else {
+                    let (id, open_task) = open_main_window();
+                    self.main_window = Some(id);
+                    open_task.map(Message::WindowOpened)
+                }
+            }
+            Message::UiCommand(UiWindowCommand::Exit) => {
+                let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
+                iced::exit()
+            }
+            Message::ProgressTick => {
+                if self.snapshot.status == PlaybackStatus::Playing {
+                    self.display_position_ms = self.display_position_ms.saturating_add(500);
+                }
+                Task::none()
+            }
+            Message::CoreEvent(ev) => {
+                self.handle_core_event(ev);
+                Task::none()
+            }
+            Message::SelectTab(tab) => {
+                self.active_tab = tab;
+                self.list_page = 0;
+                if tab == ActiveTab::History {
+                    self.history_tracks = self.db.load_history();
+                }
+                Task::none()
+            }
+            Message::SearchQueryChanged(q) => {
+                self.search_query = q;
+                Task::none()
+            }
+            Message::SubmitSearch => {
+                let q = self.search_query.trim().to_string();
+                if !q.is_empty() {
+                    if q.starts_with("http://") || q.starts_with("https://") {
+                        self.status_banner = Some("Resolving SoundCloud URL...".into());
+                        let _ = self.cmd_tx.send(PlayerCommand::ResolveUrl(q));
+                    } else {
+                        self.last_search_query = q.clone();
+                        self.active_tab = ActiveTab::Search;
+                        self.list_page = 0;
+                        let _ = self.cmd_tx.send(PlayerCommand::Search(q));
+                    }
+                }
+                Task::none()
+            }
+            Message::LikesFilterChanged(f) => {
+                self.likes_filter = f;
+                self.list_page = 0;
+                Task::none()
+            }
+            Message::SetPage(p) => {
+                self.list_page = p;
+                Task::none()
+            }
+            Message::DismissBanner => {
+                self.status_banner = None;
+                Task::none()
+            }
+            Message::PlayActiveListFrom(start_index) => {
+                let tracks = self.active_tab_tracks();
+                if !tracks.is_empty() {
+                    let _ = self.cmd_tx.send(PlayerCommand::PlayQueue {
+                        tracks,
+                        start_index,
+                    });
+                }
+                Task::none()
+            }
+            Message::ShufflePlayActiveList => {
+                let tracks = self.active_tab_tracks();
+                if !tracks.is_empty() {
+                    let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(true));
+                    let _ = self.cmd_tx.send(PlayerCommand::PlayQueue {
+                        tracks,
+                        start_index: 0,
+                    });
+                }
+                Task::none()
+            }
+            Message::TogglePlayPause => {
+                let _ = self.cmd_tx.send(PlayerCommand::TogglePlayPause);
+                Task::none()
+            }
+            Message::Next => {
+                let _ = self.cmd_tx.send(PlayerCommand::Next);
+                Task::none()
+            }
+            Message::Previous => {
+                let _ = self.cmd_tx.send(PlayerCommand::Previous);
+                Task::none()
+            }
+            Message::ToggleShuffle => {
+                let next = !self.snapshot.shuffle;
+                let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(next));
+                Task::none()
+            }
+            Message::CycleRepeat => {
+                let next = match self.snapshot.repeat {
+                    RepeatMode::Off => RepeatMode::All,
+                    RepeatMode::All => RepeatMode::One,
+                    RepeatMode::One => RepeatMode::Off,
+                };
+                let _ = self.cmd_tx.send(PlayerCommand::SetRepeat(next));
+                Task::none()
+            }
+            Message::ToggleLikeCurrent => {
+                let _ = self.cmd_tx.send(PlayerCommand::ToggleLikeCurrent);
+                Task::none()
+            }
+            Message::VolumeChanged(v) => {
+                self.snapshot.volume = v;
+                let _ = self.cmd_tx.send(PlayerCommand::SetVolume(v));
+                Task::none()
+            }
+            Message::LoginWithWebView => {
+                self.status_banner =
+                    Some("Opening temporary login window (closes automatically after sign-in)...".into());
+                let _ = self.cmd_tx.send(PlayerCommand::LoginWithWebView);
+                Task::none()
+            }
+            Message::ManualTokenChanged(t) => {
+                self.manual_token_input = t;
+                Task::none()
+            }
+            Message::SubmitManualToken => {
+                let tok = self.manual_token_input.trim().to_string();
+                if !tok.is_empty() {
+                    self.manual_token_input.clear();
+                    self.status_banner = Some("Authenticating token and syncing account...".into());
+                    let _ = self.cmd_tx.send(PlayerCommand::SetOAuthToken(tok));
+                }
+                Task::none()
+            }
+            Message::Logout => {
+                self.username = None;
+                self.liked_tracks.clear();
+                self.playlists.clear();
+                self.status_banner = Some("Signed out of SoundCloud.".into());
+                let _ = self.cmd_tx.send(PlayerCommand::Logout);
+                Task::none()
+            }
+            Message::SyncAccount => {
+                self.status_banner = Some("Syncing SoundCloud Likes & Playlists...".into());
+                let _ = self.cmd_tx.send(PlayerCommand::SyncAccount);
+                Task::none()
+            }
+            Message::ProxyInputChanged(p) => {
+                self.proxy_input = p;
+                Task::none()
+            }
+            Message::SaveProxy => {
+                let trimmed = self.proxy_input.trim();
+                self.config.proxy_url = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+                let _ = self.db.save_config(&self.config);
+                self.status_banner =
+                    Some("Proxy saved (restart SCPulse to apply to active HTTP pool).".into());
+                Task::none()
+            }
+            Message::ToggleAutoplay(v) => {
+                self.config.autoplay_station = v;
+                let _ = self.db.save_config(&self.config);
+                Task::none()
+            }
+            Message::ToggleOsd(v) => {
+                self.config.osd_enabled = v;
+                let _ = self.db.save_config(&self.config);
+                Task::none()
+            }
+            Message::SetOsdCorner(c) => {
+                self.config.osd_corner = c;
+                let _ = self.db.save_config(&self.config);
+                Task::none()
+            }
+            Message::ToggleDiscordRpc(v) => {
+                self.config.discord_rpc_enabled = v;
+                let _ = self.db.save_config(&self.config);
+                Task::none()
+            }
+        }
+    }
+
+    fn handle_core_event(&mut self, ev: CoreEvent) {
+        match ev {
+            CoreEvent::StateChanged(snap) => {
+                self.display_position_ms = snap.position_ms;
+                self.snapshot = snap;
+            }
+            CoreEvent::TrackStarted(track) => {
+                self.display_position_ms = 0;
+                self.snapshot.current_track = Some(*track);
+                self.snapshot.status = PlaybackStatus::Playing;
+            }
+            CoreEvent::AccountSynced(profile) => {
+                self.username = Some(profile.username);
+                self.status_banner = Some("SoundCloud account synced!".into());
+            }
+            CoreEvent::LikesUpdated(likes) => {
+                self.liked_tracks = likes;
+            }
+            CoreEvent::PlaylistsUpdated(pls) => {
+                self.playlists = pls;
+            }
+            CoreEvent::StreamFeedUpdated(feed) => {
+                self.stream_feed = feed;
+            }
+            CoreEvent::SearchResults { query, tracks } => {
+                self.last_search_query = query;
+                self.search_results = tracks;
+                self.status_banner = None;
+            }
+            CoreEvent::AuthStatusChanged {
+                authenticated,
+                username,
+            } => {
+                self.username = if authenticated { username } else { None };
+            }
+            CoreEvent::Error(err) => {
+                self.status_banner = Some(err);
+            }
+            _ => {}
+        }
+    }
+
+    fn active_tab_tracks(&self) -> Vec<Track> {
+        match self.active_tab {
+            ActiveTab::Likes => self.liked_tracks.clone(),
+            ActiveTab::Stream => self.stream_feed.clone(),
+            ActiveTab::Search => self.search_results.clone(),
+            ActiveTab::History => self.history_tracks.clone(),
+            ActiveTab::PlaylistDetail(idx) => self
+                .playlists
+                .get(idx)
+                .map(|p| p.tracks.clone())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn view(&self, _id: window::Id) -> Element<'_, Message> {
+        views::build_main_view(self)
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            window::close_requests().map(Message::WindowCloseRequested),
+            core_events_subscription(self.event_tx.clone()),
+            ui_commands_subscription(self.ui_cmd_rx.clone()),
+        ];
+
+        // Only tick progress bar while the window is ACTUALLY OPEN and playing (0% CPU in Game Mode!)
+        if self.main_window.is_some() && self.snapshot.status == PlaybackStatus::Playing {
+            subs.push(
+                iced::time::every(Duration::from_millis(500)).map(|_| Message::ProgressTick),
+            );
+        }
+
+        Subscription::batch(subs)
+    }
+}
+
+fn open_main_window() -> (window::Id, Task<window::Id>) {
+    window::open(window::Settings {
+        size: Size::new(1040.0, 680.0),
+        min_size: Some(Size::new(820.0, 520.0)),
+        exit_on_close_request: false,
+        ..Default::default()
+    })
+}
+
+fn core_events_subscription(tx: broadcast::Sender<CoreEvent>) -> Subscription<Message> {
+    Subscription::run_with_id(
+        "scpulse-core-events",
+        iced::stream::channel(64, move |mut output| async move {
+            let mut rx = tx.subscribe();
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let _ = output.send(Message::CoreEvent(ev)).await;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }),
+    )
+}
+
+fn ui_commands_subscription(
+    rx_slot: Arc<Mutex<Option<mpsc::UnboundedReceiver<UiWindowCommand>>>>,
+) -> Subscription<Message> {
+    Subscription::run_with_id(
+        "scpulse-ui-commands",
+        iced::stream::channel(16, move |mut output| async move {
+            let maybe_rx = rx_slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(mut rx) = maybe_rx {
+                while let Some(cmd) = rx.recv().await {
+                    let _ = output.send(Message::UiCommand(cmd)).await;
+                }
+            }
+            std::future::pending::<()>().await;
+        }),
+    )
+}
+
+/// Runs the native zero-VRAM `iced::daemon` GUI (CPU `tiny-skia` renderer).
+pub fn run_gui(args: GuiLaunchArgs) -> Result<(), iced::Error> {
+    let args_slot = Mutex::new(Some(args));
+    iced::daemon(ScPulseUi::title, ScPulseUi::update, ScPulseUi::view)
+        .subscription(ScPulseUi::subscription)
+        .theme(ScPulseUi::theme)
+        .run_with(move || {
+            let launch = args_slot
+                .lock()
+                .expect("GUI launch args mutex poisoned")
+                .take()
+                .expect("GUI boot called more than once");
+            ScPulseUi::boot(launch)
+        })
 }

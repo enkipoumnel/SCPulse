@@ -52,6 +52,9 @@ windows-sys = { version = "0.60", features = [
     "Win32_System_LibraryLoader",
 ] }
 
+# Native Zero-VRAM GUI (`iced` daemon + CPU `tiny-skia` software renderer, NO wgpu/DirectX/Vulkan!)
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "advanced"] }
+
 # Internal workspace crates
 scpulse-core = { path = "crates/scpulse-core" }
 scpulse-sc = { path = "crates/scpulse-sc" }

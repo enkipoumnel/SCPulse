@@ -22,8 +22,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const WM_CORE_EVENT_WAKE: u32 = WM_APP + 100;
 const WM_OS_SHUTDOWN: u32 = WM_APP + 101;
 
+/// Signals sent from the System Tray to the native `iced` GUI daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSignal {
+    OpenOrFocusWindow,
+    ExitApp,
+}
+
 struct Win32HostState {
     cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
+    ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
     tray: tray::SystemTray,
     osd: Option<osd::OsdToastWindow>,
     smtc: Option<smtc::SmtcBridge>,
@@ -75,6 +83,7 @@ pub fn spawn_os_integrations(
     cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     mut event_rx: broadcast::Receiver<CoreEvent>,
     discord_rx: broadcast::Receiver<CoreEvent>,
+    ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
 ) -> OsIntegrationGuard {
     if config.discord_rpc_enabled {
         discord::spawn_discord_rpc(discord_rx);
@@ -137,6 +146,7 @@ pub fn spawn_os_integrations(
             HOST_STATE.with(|cell| {
                 *cell.borrow_mut() = Some(Win32HostState {
                     cmd_tx,
+                    ui_tx,
                     tray,
                     osd,
                     smtc,
@@ -230,7 +240,9 @@ unsafe extern "system" fn host_wnd_proc(
                 WM_LBUTTONUP => {
                     HOST_STATE.with(|cell| {
                         if let Some(state) = cell.borrow().as_ref() {
-                            if let Some(osd_win) = &state.osd {
+                            if let Some(ui_tx) = &state.ui_tx {
+                                let _ = ui_tx.send(UiSignal::OpenOrFocusWindow);
+                            } else if let Some(osd_win) = &state.osd {
                                 osd_win.show_toast(
                                     state.last_title.clone(),
                                     state.last_subtitle.clone(),
@@ -246,11 +258,26 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_COMMAND => {
             let menu_id = wparam & 0xFFFF;
+            if menu_id == tray::MENU_OPEN_UI {
+                HOST_STATE.with(|cell| {
+                    if let Some(state) = cell.borrow().as_ref() {
+                        if let Some(ui_tx) = &state.ui_tx {
+                            let _ = ui_tx.send(UiSignal::OpenOrFocusWindow);
+                        }
+                    }
+                });
+                return 0;
+            }
             if let Some(cmd) = tray::command_for_menu_id(menu_id) {
                 let is_quit = matches!(cmd, PlayerCommand::Shutdown);
                 HOST_STATE.with(|cell| {
                     if let Some(state) = cell.borrow().as_ref() {
                         let _ = state.cmd_tx.send(cmd);
+                        if is_quit {
+                            if let Some(ui_tx) = &state.ui_tx {
+                                let _ = ui_tx.send(UiSignal::ExitApp);
+                            }
+                        }
                     }
                 });
                 if is_quit {
