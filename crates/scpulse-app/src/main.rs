@@ -1,0 +1,315 @@
+mod controller;
+
+use anyhow::Result;
+use controller::{CoreController, CoreHandle};
+use scpulse_core::{CoreEvent, LocalDb, PlayerCommand};
+use std::io::{self, BufRead, Write};
+use tracing::info;
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .init();
+
+    // Constrained 2-thread async runtime so SCPulse never pollutes gaming CPU cores/L3 cache
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("scpulse-io")
+        .enable_all()
+        .build()?;
+
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
+    let _ = scpulse_ui::ui_crate_ready();
+    let db = LocalDb::open_default()?;
+    let cached_profile = db.load_profile();
+    let cached_likes = db.load_liked_tracks();
+
+    let core = CoreController::spawn(db.clone())?;
+    scpulse_os::spawn_os_integrations_stub(core.cmd_tx.clone(), core.subscribe()).await;
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let subcmd = args.first().map(|s| s.as_str()).unwrap_or("help");
+
+    match subcmd {
+        "login" => {
+            println!("Opening temporary isolated login window for SoundCloud...");
+            println!("(As soon as you sign in, the browser process will terminate automatically — 0 MB left in RAM)");
+            let mut rx = core.subscribe();
+            core.send(PlayerCommand::LoginWithWebView);
+
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    CoreEvent::AccountSynced(profile) => {
+                        println!(
+                            "Signed in as: {} (@{})",
+                            profile.username, profile.permalink
+                        );
+                    }
+                    CoreEvent::LikesUpdated(likes) => {
+                        println!("Synced {} liked tracks into local cache!", likes.len());
+                    }
+                    CoreEvent::PlaylistsUpdated(pls) => {
+                        println!("Synced {} playlists into local cache!", pls.len());
+                        break;
+                    }
+                    CoreEvent::Error(err) => {
+                        eprintln!("Login error: {err}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            core.send(PlayerCommand::Shutdown);
+        }
+        "token" => {
+            let Some(token) = args.get(1) else {
+                eprintln!("Usage: scpulse token <oauth_token>");
+                return Ok(());
+            };
+            let mut rx = core.subscribe();
+            core.send(PlayerCommand::SetOAuthToken(token.clone()));
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    CoreEvent::AccountSynced(profile) => {
+                        println!("Authenticated as {}!", profile.username);
+                    }
+                    CoreEvent::PlaylistsUpdated(pls) => {
+                        println!("Synced {} playlists.", pls.len());
+                        break;
+                    }
+                    CoreEvent::Error(err) => {
+                        eprintln!("Auth error: {err}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            core.send(PlayerCommand::Shutdown);
+        }
+        "sync" => {
+            let mut rx = core.subscribe();
+            core.send(PlayerCommand::SyncAccount);
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    CoreEvent::AccountSynced(p) => println!("Account: {}", p.username),
+                    CoreEvent::LikesUpdated(l) => println!("Likes cached: {}", l.len()),
+                    CoreEvent::PlaylistsUpdated(p) => {
+                        println!("Playlists cached: {}", p.len());
+                        break;
+                    }
+                    CoreEvent::Error(err) => {
+                        eprintln!("Sync failed: {err}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            core.send(PlayerCommand::Shutdown);
+        }
+        "proxy" => {
+            let mut cfg = db.load_config();
+            match args.get(1).map(|s| s.as_str()) {
+                Some("system") | Some("off") | Some("auto") => {
+                    cfg.proxy_url = None;
+                    db.save_config(&cfg)?;
+                    println!("Proxy mode set to: Windows System Proxy (Auto)");
+                }
+                Some(url) => {
+                    cfg.proxy_url = Some(url.to_string());
+                    db.save_config(&cfg)?;
+                    println!("Dedicated SCPulse proxy saved: {url}");
+                }
+                None => {
+                    println!(
+                        "Current proxy setting: {}",
+                        cfg.proxy_url
+                            .as_deref()
+                            .unwrap_or("Windows System Proxy (Auto)")
+                    );
+                    println!("Usage: scpulse proxy <http://127.0.0.1:7897 | socks5://127.0.0.1:7897 | system>");
+                }
+            }
+            core.send(PlayerCommand::Shutdown);
+        }
+        "search" => {
+            let query = args[1..].join(" ");
+            if query.is_empty() {
+                eprintln!("Usage: scpulse search <query>");
+                return Ok(());
+            }
+            let mut rx = core.subscribe();
+            core.send(PlayerCommand::Search(query));
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    CoreEvent::SearchResults { query, tracks } => {
+                        println!("\nSearch results for '{query}':");
+                        for (i, t) in tracks.iter().take(15).enumerate() {
+                            let heart = if t.liked { "♥ " } else { "  " };
+                            println!(
+                                " {:>2}. {}{} — {} [{}]",
+                                i + 1,
+                                heart,
+                                t.artist,
+                                t.title,
+                                t.duration_formatted()
+                            );
+                        }
+                        break;
+                    }
+                    CoreEvent::Error(err) => {
+                        eprintln!("Error: {err}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            core.send(PlayerCommand::Shutdown);
+        }
+        "likes" => {
+            if cached_likes.is_empty() {
+                println!("No cached Likes yet. Run `scpulse login` first!");
+                return Ok(());
+            }
+            println!(
+                "Playing {} cached SoundCloud Likes for {}...",
+                cached_likes.len(),
+                cached_profile
+                    .map(|p| p.username)
+                    .unwrap_or_else(|| "Account".into())
+            );
+            core.send(PlayerCommand::PlayQueue {
+                tracks: cached_likes,
+                start_index: 0,
+            });
+            run_interactive_console(&core).await;
+        }
+        "play" => {
+            let target = args[1..].join(" ");
+            if target.is_empty() {
+                eprintln!("Usage: scpulse play <SoundCloud URL or search query>");
+                return Ok(());
+            }
+
+            if target.starts_with("http://") || target.starts_with("https://") {
+                core.send(PlayerCommand::ResolveUrl(target));
+            } else {
+                let mut rx = core.subscribe();
+                core.send(PlayerCommand::Search(target));
+                while let Ok(ev) = rx.recv().await {
+                    match ev {
+                        CoreEvent::SearchResults { tracks, .. } if !tracks.is_empty() => {
+                            core.send(PlayerCommand::PlayQueue {
+                                tracks,
+                                start_index: 0,
+                            });
+                            break;
+                        }
+                        CoreEvent::SearchResults { .. } => {
+                            println!("No tracks found.");
+                            return Ok(());
+                        }
+                        CoreEvent::Error(err) => {
+                            eprintln!("Search error: {err}");
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            run_interactive_console(&core).await;
+        }
+        _ => {
+            info!("SCPulse Stage 1 Core Engine ready.");
+            println!("SCPulse — Ultra-Light Gaming SoundCloud Player (Stage 1 Core)");
+            if let Some(p) = cached_profile {
+                println!(
+                    "Account: {} ({} cached likes)",
+                    p.username,
+                    cached_likes.len()
+                );
+            } else {
+                println!("Account: Not signed in yet (`scpulse login`)");
+            }
+            println!("\nCommands:");
+            println!("  scpulse login                 Sign in via temporary WebView2 window (0 MB left in RAM)");
+            println!("  scpulse token <oauth_token>   Sign in manually with SoundCloud oauth_token");
+            println!("  scpulse sync                  Refresh SoundCloud Likes & Playlists cache");
+            println!("  scpulse likes                 Stream your Liked Tracks immediately");
+            println!("  scpulse search <query>        Search SoundCloud tracks");
+            println!("  scpulse play <url or query>   Stream a URL, playlist, or search query");
+            println!("  scpulse proxy <url|system>    Set dedicated proxy (or auto Windows System Proxy)");
+        }
+    }
+
+    Ok(())
+}
+
+async fn run_interactive_console(core: &CoreHandle) {
+    let mut rx = core.subscribe();
+    tokio::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            match ev {
+                CoreEvent::TrackStarted(track) => {
+                    let heart = if track.liked { " ♥" } else { "" };
+                    println!(
+                        "\n▶ Now Playing: {} — {} [{}]{}",
+                        track.artist,
+                        track.title,
+                        track.duration_formatted(),
+                        heart
+                    );
+                    print!("Controls: [p] Play/Pause | [n] Next | [b] Prev | [+/-] Vol | [l] Like | [q] Quit > ");
+                    let _ = io::stdout().flush();
+                }
+                CoreEvent::LikeToggled { title, liked, .. } => {
+                    let icon = if liked { "♥ Added to" } else { "♡ Removed from" };
+                    println!("\n{icon} SoundCloud Likes: {title}");
+                }
+                CoreEvent::Error(err) => {
+                    eprintln!("\n[Error] {err}");
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let cmd_tx = core.cmd_tx.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines().map_while(Result::ok) {
+            match line.trim() {
+                "p" | " " => {
+                    let _ = cmd_tx.send(PlayerCommand::TogglePlayPause);
+                }
+                "n" => {
+                    let _ = cmd_tx.send(PlayerCommand::Next);
+                }
+                "b" => {
+                    let _ = cmd_tx.send(PlayerCommand::Previous);
+                }
+                "+" => {
+                    let _ = cmd_tx.send(PlayerCommand::AdjustVolume(0.05));
+                }
+                "-" => {
+                    let _ = cmd_tx.send(PlayerCommand::AdjustVolume(-0.05));
+                }
+                "l" => {
+                    let _ = cmd_tx.send(PlayerCommand::ToggleLikeCurrent);
+                }
+                "q" | "quit" | "exit" => {
+                    let _ = cmd_tx.send(PlayerCommand::Shutdown);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+}

@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/scpulse-core",
+    "crates/scpulse-sc",
+    "crates/scpulse-audio",
+    "crates/scpulse-os",
+    "crates/scpulse-ui",
+    "crates/scpulse-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Async runtime (constrained to 1-2 worker threads at startup for gaming CPU safety)
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
+
+# Networking (uses native Windows SChannel TLS: 0 KB TLS bloat, hardware AES-NI, no OpenSSL/CMake needed)
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "stream", "gzip", "system-proxy", "socks", "http2"] }
+url = "2.5"
+bytes = "1.10"
+futures-util = "0.3"
+
+# Serialization & Error handling
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Pure-Rust embedded storage & OS paths/credentials
+redb = "2.4"
+directories = "6.0"
+keyring = { version = "3.6", features = ["windows-native"] }
+
+# Pure-Rust Audio Decoding & Windows WASAPI Playback
+rodio = { version = "0.20", default-features = false, features = ["symphonia-mp3", "symphonia-aac", "symphonia-isomp4"] }
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "pcm"] }
+
+# Internal workspace crates
+scpulse-core = { path = "crates/scpulse-core" }
+scpulse-sc = { path = "crates/scpulse-sc" }
+scpulse-audio = { path = "crates/scpulse-audio" }
+scpulse-os = { path = "crates/scpulse-os" }
+scpulse-ui = { path = "crates/scpulse-ui" }
+
+[profile.dev]
+# Optimize audio decoding dependencies even in dev mode so playback never stutters during development
+[profile.dev.package.symphonia]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+[profile.dev.package.rodio]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

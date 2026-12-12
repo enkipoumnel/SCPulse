@@ -1,0 +1,10 @@
+[package]
+name = "scpulse-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scpulse-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true

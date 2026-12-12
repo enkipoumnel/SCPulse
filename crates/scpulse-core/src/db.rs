@@ -1,0 +1,272 @@
+use crate::config::AppConfig;
+use crate::models::{Playlist, Track, UserProfile};
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use redb::{Database, ReadableTable, TableDefinition};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const CONFIG_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
+const PROFILE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("user_profile");
+const LIKES_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("liked_tracks");
+const PLAYLISTS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("playlists");
+const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("play_history");
+
+const MAX_HISTORY_ENTRIES: usize = 200;
+
+/// Ultra-fast pure-Rust ACID embedded storage (`redb`) for sub-50ms cold start.
+#[derive(Clone)]
+pub struct LocalDb {
+    db: Arc<Database>,
+    data_dir: PathBuf,
+}
+
+impl LocalDb {
+    pub fn open_default() -> Result<Self> {
+        let proj = ProjectDirs::from("com", "SCPulse", "SCPulse")
+            .context("Could not resolve Windows LocalAppData directory")?;
+        let data_dir = proj.data_local_dir().to_path_buf();
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("Failed to create app data dir: {}", data_dir.display()))?;
+        let db_path = data_dir.join("scpulse_cache.redb");
+        Self::open_at(db_path, data_dir)
+    }
+
+    pub fn open_at(db_path: PathBuf, data_dir: PathBuf) -> Result<Self> {
+        let db = Database::create(&db_path)
+            .with_context(|| format!("Failed to open redb database at {}", db_path.display()))?;
+
+        // Ensure all tables exist upfront
+        let write_txn = db.begin_write()?;
+        {
+            let _ = write_txn.open_table(CONFIG_TABLE)?;
+            let _ = write_txn.open_table(PROFILE_TABLE)?;
+            let _ = write_txn.open_table(LIKES_TABLE)?;
+            let _ = write_txn.open_table(PLAYLISTS_TABLE)?;
+            let _ = write_txn.open_table(HISTORY_TABLE)?;
+        }
+        write_txn.commit()?;
+
+        Ok(Self {
+            db: Arc::new(db),
+            data_dir,
+        })
+    }
+
+    pub fn data_dir(&self) -> &PathBuf {
+        &self.data_dir
+    }
+
+    pub fn load_config(&self) -> AppConfig {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return AppConfig::default();
+        };
+        let Ok(table) = read_txn.open_table(CONFIG_TABLE) else {
+            return AppConfig::default();
+        };
+        let Ok(Some(guard)) = table.get("app_config") else {
+            return AppConfig::default();
+        };
+        serde_json::from_slice(guard.value()).unwrap_or_default()
+    }
+
+    pub fn save_config(&self, config: &AppConfig) -> Result<()> {
+        let bytes = serde_json::to_vec(config)?;
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(CONFIG_TABLE)?;
+            table.insert("app_config", bytes.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_profile(&self) -> Option<UserProfile> {
+        let read_txn = self.db.begin_read().ok()?;
+        let table = read_txn.open_table(PROFILE_TABLE).ok()?;
+        let guard = table.get("me").ok()??;
+        serde_json::from_slice(guard.value()).ok()
+    }
+
+    pub fn save_profile(&self, profile: &UserProfile) -> Result<()> {
+        let bytes = serde_json::to_vec(profile)?;
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(PROFILE_TABLE)?;
+            table.insert("me", bytes.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_account_cache(&self) -> Result<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut profile_tbl = write_txn.open_table(PROFILE_TABLE)?;
+            let _ = profile_tbl.remove("me")?;
+        }
+        write_txn.delete_table(LIKES_TABLE)?;
+        write_txn.open_table(LIKES_TABLE)?;
+        write_txn.delete_table(PLAYLISTS_TABLE)?;
+        write_txn.open_table(PLAYLISTS_TABLE)?;
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn save_liked_tracks(&self, tracks: &[Track]) -> Result<()> {
+        let write_txn = self.db.begin_write()?;
+        write_txn.delete_table(LIKES_TABLE)?;
+        {
+            let mut table = write_txn.open_table(LIKES_TABLE)?;
+            for (idx, track) in tracks.iter().enumerate() {
+                let bytes = serde_json::to_vec(track)?;
+                table.insert(idx as u32, bytes.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_liked_tracks(&self) -> Vec<Track> {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return Vec::new();
+        };
+        let Ok(table) = read_txn.open_table(LIKES_TABLE) else {
+            return Vec::new();
+        };
+        let mut tracks = Vec::new();
+        if let Ok(iter) = table.iter() {
+            for item in iter.flatten() {
+                if let Ok(track) = serde_json::from_slice::<Track>(item.1.value()) {
+                    tracks.push(track);
+                }
+            }
+        }
+        tracks
+    }
+
+    pub fn save_playlists(&self, playlists: &[Playlist]) -> Result<()> {
+        let write_txn = self.db.begin_write()?;
+        write_txn.delete_table(PLAYLISTS_TABLE)?;
+        {
+            let mut table = write_txn.open_table(PLAYLISTS_TABLE)?;
+            for pl in playlists {
+                let bytes = serde_json::to_vec(pl)?;
+                table.insert(pl.id, bytes.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_playlists(&self) -> Vec<Playlist> {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return Vec::new();
+        };
+        let Ok(table) = read_txn.open_table(PLAYLISTS_TABLE) else {
+            return Vec::new();
+        };
+        let mut playlists = Vec::new();
+        if let Ok(iter) = table.iter() {
+            for item in iter.flatten() {
+                if let Ok(pl) = serde_json::from_slice::<Playlist>(item.1.value()) {
+                    playlists.push(pl);
+                }
+            }
+        }
+        playlists
+    }
+
+    pub fn record_history(&self, track: &Track, timestamp_ms: u64) -> Result<()> {
+        let bytes = serde_json::to_vec(track)?;
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(HISTORY_TABLE)?;
+            table.insert(timestamp_ms, bytes.as_slice())?;
+
+            let keys: Vec<u64> = table
+                .iter()?
+                .flatten()
+                .map(|(k, _)| k.value())
+                .collect();
+            if keys.len() > MAX_HISTORY_ENTRIES {
+                for old_key in keys.iter().take(keys.len() - MAX_HISTORY_ENTRIES) {
+                    let _ = table.remove(*old_key)?;
+                }
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_history(&self) -> Vec<Track> {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return Vec::new();
+        };
+        let Ok(table) = read_txn.open_table(HISTORY_TABLE) else {
+            return Vec::new();
+        };
+        let mut tracks = Vec::new();
+        if let Ok(iter) = table.iter() {
+            for item in iter.rev().flatten() {
+                if let Ok(track) = serde_json::from_slice::<Track>(item.1.value()) {
+                    tracks.push(track);
+                }
+            }
+        }
+        tracks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn roundtrip_config_and_likes() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("scpulse_test_{unique}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = LocalDb::open_at(dir.join("test.redb"), dir.clone()).unwrap();
+
+        let mut cfg = db.load_config();
+        assert!(cfg.autoplay_station);
+        cfg.volume = 0.42;
+        db.save_config(&cfg).unwrap();
+        assert!((db.load_config().volume - 0.42).abs() < 1e-5);
+
+        let sample_track = Track {
+            id: 12345,
+            urn: Some("soundcloud:tracks:12345".into()),
+            title: "Resonance".into(),
+            artist: "HOME".into(),
+            artist_id: 99,
+            duration_ms: 212_000,
+            artwork_url: Some("https://i1.sndcdn.com/artworks-000-large.jpg".into()),
+            waveform_url: None,
+            permalink_url: "https://soundcloud.com/home-2001/resonance".into(),
+            genre: Some("Synthwave".into()),
+            streamable: true,
+            liked: true,
+            playback_count: Some(1_000_000),
+            likes_count: Some(50_000),
+            track_authorization: None,
+            transcodings: vec![],
+        };
+
+        db.save_liked_tracks(&[sample_track.clone()]).unwrap();
+        let loaded = db.load_liked_tracks();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].title, "Resonance");
+        assert_eq!(
+            loaded[0].artwork_small().as_deref(),
+            Some("https://i1.sndcdn.com/artworks-000-badge.jpg")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

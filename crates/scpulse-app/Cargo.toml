@@ -1,0 +1,20 @@
+[package]
+name = "scpulse-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "scpulse"
+path = "src/main.rs"
+
+[dependencies]
+scpulse-core.workspace = true
+scpulse-sc.workspace = true
+scpulse-audio.workspace = true
+scpulse-os.workspace = true
+scpulse-ui.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
