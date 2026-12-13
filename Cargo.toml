@@ -58,8 +58,9 @@ windows-sys = { version = "0.60", features = [
     "Win32_System_Registry",
 ] }
 
-# Native Zero-VRAM GUI (`iced` daemon + CPU `tiny-skia` software renderer, NO wgpu/DirectX/Vulkan!)
-iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "advanced", "svg", "image"] }
+# Native GUI (`iced` daemon with hardware `wgpu` DX12/Vulkan for 144 FPS scrolling + `tiny-skia` fallback;
+# window & GPU surface are destroyed on close to tray so GPU usage during games stays 0.0%!)
+iced = { version = "0.13", default-features = false, features = ["wgpu", "tiny-skia", "tokio", "advanced", "svg", "image"] }
 
 # Internal workspace crates
 scpulse-core = { path = "crates/scpulse-core" }
