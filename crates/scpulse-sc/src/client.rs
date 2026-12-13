@@ -437,6 +437,10 @@ impl SoundCloudClient {
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            // Idempotent unlike: 404 on DELETE means the track is already not liked on SoundCloud.
+            if !liked && status == 404 {
+                return Ok(());
+            }
             let body = resp.text().await.unwrap_or_default();
             if status == 403 && body.contains("captcha-delivery.com") {
                 let captcha_url = serde_json::from_str::<serde_json::Value>(&body)

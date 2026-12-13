@@ -758,7 +758,8 @@ fn build_releases_section(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let mut tiles = row![].spacing(12).width(Length::Fill);
-    for (idx, track) in releases.iter().take(5).enumerate() {
+    let shown = releases.len().min(5);
+    for (idx, track) in releases.iter().take(shown).enumerate() {
         let art = widgets::track_cover(track.id, Length::Fill, Length::Fixed(98.0), 12.0);
 
         let card_body = column![
@@ -783,6 +784,9 @@ fn build_releases_section(app: &ScPulseUi) -> Element<'_, Message> {
                 .padding(0)
                 .style(theme::card_interactive_button),
         );
+    }
+    for _ in shown..5 {
+        tiles = tiles.push(horizontal_space().width(Length::FillPortion(1)));
     }
 
     column![header, tiles].spacing(10).width(Length::Fill).into()

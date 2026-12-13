@@ -304,12 +304,17 @@ impl CoreController {
                             match self.sc.set_track_like(profile.id, track_id, target_liked).await {
                                 Ok(()) => {
                                     let _ = self.event_tx.send(CoreEvent::Error(
-                                        "♥ CAPTCHA verified! Like synced to your SoundCloud account.".into(),
+                                        "Лайк синхронизирован с аккаунтом SoundCloud.".into(),
+                                    ));
+                                }
+                                Err(scpulse_sc::ScError::CaptchaBlocked(_)) => {
+                                    let _ = self.event_tx.send(CoreEvent::Error(
+                                        "Лайк сохранён локально в SCPulse. Антибот SoundCloud блокирует удалённую запись лайков из сторонних клиентов — при необходимости поставьте лайк на сайте SoundCloud.".into(),
                                     ));
                                 }
                                 Err(err) => {
                                     let _ = self.event_tx.send(CoreEvent::Error(format!(
-                                        "CAPTCHA solved, retry like returned: {err}"
+                                        "Лайк сохранён локально (ошибка синхронизации с SoundCloud: {err})"
                                     )));
                                 }
                             }
@@ -704,9 +709,20 @@ impl CoreController {
                 });
             }
             Err(err) => {
+                if !target_liked {
+                    // Never trap a local like in an unremovable state if remote delete fails
+                    self.apply_local_like_state(
+                        track_id,
+                        track_title,
+                        track_artist,
+                        track_art,
+                        track_clone,
+                        false,
+                    );
+                }
                 let _ = self
                     .event_tx
-                    .send(CoreEvent::Error(format!("Failed to toggle like: {err}")));
+                    .send(CoreEvent::Error(format!("Не удалось синхронизировать лайк: {err}")));
             }
         }
     }
