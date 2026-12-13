@@ -103,18 +103,17 @@ impl ScPulseUi {
                             self.lyrics_focus_idx +=
                                 (target_idx - self.lyrics_focus_idx) * focus_alpha;
 
-                            let row_pitch = if self.fullscreen_player { 44.0 } else { 32.0 };
-                            let center_offset = if self.fullscreen_player { 160.0 } else { 90.0 };
-                            let target_y = (self.lyrics_focus_idx * row_pitch - center_offset).max(0.0);
-                            if (target_y - self.lyrics_scroll_y).abs() > 0.3 {
-                                let scroll_alpha = 1.0 - (-7.0 * dt).exp();
+                            let denom = (lines.len().saturating_sub(1)).max(1) as f32;
+                            let target_ratio = (self.lyrics_focus_idx / denom).clamp(0.0, 1.0);
+                            if (target_ratio - self.lyrics_scroll_y).abs() > 0.0004 {
+                                let scroll_alpha = 1.0 - (-8.0 * dt).exp();
                                 self.lyrics_scroll_y +=
-                                    (target_y - self.lyrics_scroll_y) * scroll_alpha;
-                                tasks.push(scrollable::scroll_to(
+                                    (target_ratio - self.lyrics_scroll_y) * scroll_alpha;
+                                tasks.push(scrollable::snap_to(
                                     lyrics_scroll_id(),
-                                    scrollable::AbsoluteOffset {
+                                    scrollable::RelativeOffset {
                                         x: 0.0,
-                                        y: self.lyrics_scroll_y,
+                                        y: self.lyrics_scroll_y.clamp(0.0, 1.0),
                                     },
                                 ));
                             }

@@ -301,9 +301,9 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
             let mut col = column![]
                 .spacing(spacing)
                 .padding(iced::Padding {
-                    top: if large { 80.0 } else { 40.0 },
+                    top: if large { 140.0 } else { 70.0 },
                     right: 8.0,
-                    bottom: if large { 180.0 } else { 100.0 },
+                    bottom: if large { 140.0 } else { 70.0 },
                     left: 0.0,
                 })
                 .width(Length::Fill);
