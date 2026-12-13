@@ -11,6 +11,34 @@ impl ScPulseUi {
                 self.window_width = size.width;
                 Task::none()
             }
+            Message::DragWindow => {
+                if let Some(id) = self.main_window {
+                    window::drag(id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::MinimizeWindow => {
+                if let Some(id) = self.main_window {
+                    window::minimize(id, true)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ToggleMaximizeWindow => {
+                if let Some(id) = self.main_window {
+                    window::toggle_maximize(id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::CloseWindow => {
+                if let Some(id) = self.main_window {
+                    self.update(Message::WindowCloseRequested(id))
+                } else {
+                    Task::none()
+                }
+            }
             Message::WindowCloseRequested(id) => {
                 #[cfg(windows)]
                 {

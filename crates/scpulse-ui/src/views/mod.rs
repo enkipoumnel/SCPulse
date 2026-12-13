@@ -1,7 +1,8 @@
 use crate::theme;
 use crate::{Message, ScPulseUi};
-use iced::widget::{column, container, row, text, tooltip};
-use iced::{Element, Length};
+use iced::widget::{button, column, container, horizontal_space, image, mouse_area, row, text, tooltip};
+use iced::{Alignment, ContentFit, Element, Length, Padding};
+use std::sync::OnceLock;
 
 mod artist;
 mod artists;
@@ -45,7 +46,113 @@ pub(super) fn tip<'a>(
     .into()
 }
 
+fn titlebar_icon_handle() -> image::Handle {
+    static HANDLE: OnceLock<image::Handle> = OnceLock::new();
+    HANDLE
+        .get_or_init(|| {
+            let sz = scpulse_core::icon::ICON_SIZE as u32;
+            image::Handle::from_rgba(sz, sz, scpulse_core::icon::icon_rgba())
+        })
+        .clone()
+}
+
+fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
+    let app_icon = image(titlebar_icon_handle())
+        .width(Length::Fixed(18.0))
+        .height(Length::Fixed(18.0))
+        .content_fit(ContentFit::Fill);
+
+    let track_suffix = match &app.snapshot.current_track {
+        Some(t) => format!(
+            "  •  {} — {}",
+            truncate_str(&t.artist, 24),
+            truncate_str(&t.title, 36)
+        ),
+        None => String::new(),
+    };
+
+    let drag_region = mouse_area(
+        container(
+            row![
+                app_icon,
+                text("SCPulse").size(12).color(theme::TEXT_PRIMARY),
+                text(track_suffix).size(11).color(theme::TEXT_MUTED),
+                horizontal_space(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(34.0))
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::DragWindow);
+
+    let min_btn = button(
+        container(text("─").size(11))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .on_press(Message::MinimizeWindow)
+    .width(Length::Fixed(36.0))
+    .height(Length::Fixed(26.0))
+    .padding(0)
+    .style(theme::window_control_button(false));
+
+    let max_btn = button(
+        container(text("□").size(12))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .on_press(Message::ToggleMaximizeWindow)
+    .width(Length::Fixed(36.0))
+    .height(Length::Fixed(26.0))
+    .padding(0)
+    .style(theme::window_control_button(false));
+
+    let close_btn = button(
+        container(text("✕").size(11))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .on_press(Message::CloseWindow)
+    .width(Length::Fixed(38.0))
+    .height(Length::Fixed(26.0))
+    .padding(0)
+    .style(theme::window_control_button(true));
+
+    let controls = row![min_btn, max_btn, close_btn]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 4.0,
+        });
+
+    row![drag_region, controls]
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .height(Length::Fixed(34.0))
+        .into()
+}
+
 pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
+    let title_bar = build_title_bar(app);
     let player_bar = build_player_bar(app);
     let show_right = app.show_right_panel && app.window_width >= 1120.0;
 
@@ -72,9 +179,19 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
         }
     };
 
-    let root = column![workspace, player_bar]
+    let body = column![workspace, player_bar]
         .spacing(10)
-        .padding(10)
+        .padding(Padding {
+            top: 2.0,
+            right: 10.0,
+            bottom: 10.0,
+            left: 10.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let root = column![title_bar, body]
+        .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill);
 

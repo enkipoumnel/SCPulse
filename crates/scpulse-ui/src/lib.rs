@@ -57,6 +57,10 @@ pub enum Message {
     WindowOpened(window::Id),
     WindowCloseRequested(window::Id),
     WindowResized(Size),
+    DragWindow,
+    MinimizeWindow,
+    ToggleMaximizeWindow,
+    CloseWindow,
     UiCommand(UiWindowCommand),
     CoreEvent(CoreEvent),
     FrameTick(Instant),
@@ -794,6 +798,8 @@ fn open_main_window() -> (window::Id, Task<window::Id>) {
     window::open(window::Settings {
         size: Size::new(1280.0, 780.0),
         min_size: Some(Size::new(720.0, 520.0)),
+        decorations: false,
+        resizable: true,
         icon: make_scpulse_window_icon(),
         exit_on_close_request: false,
         ..Default::default()

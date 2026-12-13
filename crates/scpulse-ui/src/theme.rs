@@ -40,6 +40,11 @@ pub fn app_root(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_CANVAS)),
         text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: BORDER_CARD,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
         ..Default::default()
     }
 }
@@ -756,6 +761,38 @@ pub fn artist_link_button(_theme: &Theme, status: button::Status) -> button::Sty
         text_color,
         border: Border::default(),
         ..Default::default()
+    }
+}
+
+/// Sleek frameless window control button (Minimize / Maximize / Close).
+pub fn window_control_button(is_close: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (bg, fg) = match status {
+            button::Status::Hovered => {
+                if is_close {
+                    (Color::from_rgb(201.0 / 255.0, 54.0 / 255.0, 80.0 / 255.0), Color::WHITE)
+                } else {
+                    (Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.16), TEXT_PRIMARY)
+                }
+            }
+            button::Status::Pressed => {
+                if is_close {
+                    (Color::from_rgb(168.0 / 255.0, 40.0 / 255.0, 64.0 / 255.0), Color::WHITE)
+                } else {
+                    (Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.24), TEXT_PRIMARY)
+                }
+            }
+            _ => (Color::TRANSPARENT, TEXT_SECONDARY),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: Border {
+                radius: 8.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 }
 
