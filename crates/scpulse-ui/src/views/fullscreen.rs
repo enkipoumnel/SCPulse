@@ -17,7 +17,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
                 t.duration_ms,
                 t.id,
                 t.liked,
-                app.artwork_cache.get(&t.id),
+                app.hd_artwork_for(t.id),
                 app.waveform_cache.get(&t.id).map(|v| v.as_slice()),
             ),
             None => (

@@ -83,6 +83,45 @@ impl ScPulseUi {
                     }
                 }
 
+                let mut tasks: Vec<Task<Message>> = Vec::new();
+
+                // Smooth Apple-Music-style Live Lyrics line focus & auto-scroll
+                let lyrics_visible = self.fullscreen_player
+                    || self.active_tab == ActiveTab::Lyrics
+                    || (self.show_right_panel
+                        && self.window_width >= 1120.0
+                        && self.right_panel_mode == RightPanelMode::Lyrics);
+                if lyrics_visible {
+                    if let LyricsState::Synced(ref lines) = self.lyrics_state {
+                        if !lines.is_empty() {
+                            let pos_ms = self.seek_preview_ms.unwrap_or(self.display_position_ms);
+                            let target_idx = lines
+                                .iter()
+                                .rposition(|l| l.time_ms <= pos_ms + 280)
+                                .unwrap_or(0) as f32;
+                            let focus_alpha = 1.0 - (-8.5 * dt).exp();
+                            self.lyrics_focus_idx +=
+                                (target_idx - self.lyrics_focus_idx) * focus_alpha;
+
+                            let row_pitch = if self.fullscreen_player { 44.0 } else { 32.0 };
+                            let center_offset = if self.fullscreen_player { 160.0 } else { 90.0 };
+                            let target_y = (self.lyrics_focus_idx * row_pitch - center_offset).max(0.0);
+                            if (target_y - self.lyrics_scroll_y).abs() > 0.3 {
+                                let scroll_alpha = 1.0 - (-7.0 * dt).exp();
+                                self.lyrics_scroll_y +=
+                                    (target_y - self.lyrics_scroll_y) * scroll_alpha;
+                                tasks.push(scrollable::scroll_to(
+                                    lyrics_scroll_id(),
+                                    scrollable::AbsoluteOffset {
+                                        x: 0.0,
+                                        y: self.lyrics_scroll_y,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 if self.is_smooth_scrolling {
                     // Exponential ease-out momentum matching Chrome / SoundCloud web smooth scroll
                     let alpha = 1.0 - (-14.0 * dt).exp();
@@ -91,16 +130,20 @@ impl ScPulseUi {
                         self.scroll_current_y = self.scroll_target_y;
                         self.is_smooth_scrolling = false;
                     }
-                    return scrollable::scroll_to(
+                    tasks.push(scrollable::scroll_to(
                         main_scroll_id(),
                         scrollable::AbsoluteOffset {
                             x: 0.0,
                             y: self.scroll_current_y,
                         },
-                    );
+                    ));
                 }
 
-                Task::none()
+                if tasks.is_empty() {
+                    Task::none()
+                } else {
+                    Task::batch(tasks)
+                }
             }
             Message::SmoothWheel(delta_px) => {
                 let max_y = self.scroll_max_y.max(0.0);
@@ -134,6 +177,19 @@ impl ScPulseUi {
                 } else {
                     // Allow retry on next tab switch / view refresh instead of locking out forever
                     self.artwork_requested.remove(&id);
+                }
+                Task::none()
+            }
+            Message::HdArtworkLoaded(id, maybe_handle) => {
+                if let Some(handle) = maybe_handle {
+                    if self
+                        .snapshot
+                        .current_track
+                        .as_ref()
+                        .is_some_and(|t| t.id == id)
+                    {
+                        self.current_hd_artwork = Some((id, handle));
+                    }
                 }
                 Task::none()
             }
@@ -287,7 +343,9 @@ impl ScPulseUi {
                 self.fullscreen_player = !self.fullscreen_player;
                 if self.fullscreen_player {
                     if let Some(track) = self.snapshot.current_track.clone() {
-                        return self.fetch_lyrics_for_track(&track);
+                        let hd_task = self.fetch_hd_artwork_for_track(&track);
+                        let lyrics_task = self.fetch_lyrics_for_track(&track);
+                        return Task::batch([hd_task, lyrics_task]);
                     }
                 }
                 Task::none()
@@ -620,6 +678,8 @@ impl ScPulseUi {
             }
             CoreEvent::TrackStarted(track) => {
                 self.display_position_ms = 0;
+                self.lyrics_focus_idx = 0.0;
+                self.lyrics_scroll_y = 0.0;
                 // Update in-memory history immediately without blocking on redb disk I/O
                 self.history_tracks.retain(|t| t.id != track.id);
                 self.history_tracks.insert(0, (*track).clone());
@@ -631,8 +691,9 @@ impl ScPulseUi {
                 self.snapshot.status = PlaybackStatus::Playing;
 
                 let media_task = self.prefetch_tracks(std::slice::from_ref(&track_clone), 1);
+                let hd_task = self.fetch_hd_artwork_for_track(&track_clone);
                 let lyrics_task = self.fetch_lyrics_for_track(&track_clone);
-                Task::batch([media_task, lyrics_task])
+                Task::batch([media_task, hd_task, lyrics_task])
             }
             CoreEvent::AccountSynced(profile) => {
                 self.username = Some(profile.username);

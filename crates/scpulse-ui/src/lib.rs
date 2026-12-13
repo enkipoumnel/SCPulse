@@ -62,6 +62,7 @@ pub enum Message {
 
     // Async Media Hydration
     ArtworkLoaded(u64, Option<image::Handle>),
+    HdArtworkLoaded(u64, Option<image::Handle>),
     WaveformLoaded(u64, Option<Vec<f32>>),
     LyricsLoaded(u64, LyricsState),
 
@@ -140,6 +141,10 @@ pub(crate) fn main_scroll_id() -> scrollable::Id {
     scrollable::Id::new("scpulse-main-scroll")
 }
 
+pub(crate) fn lyrics_scroll_id() -> scrollable::Id {
+    scrollable::Id::new("scpulse-lyrics-scroll")
+}
+
 pub struct GuiLaunchArgs {
     pub config: AppConfig,
     pub username: Option<String>,
@@ -183,10 +188,13 @@ pub struct ScPulseUi {
 
     pub(crate) artwork_cache: HashMap<u64, image::Handle>,
     artwork_requested: HashSet<u64>,
+    pub(crate) current_hd_artwork: Option<(u64, image::Handle)>,
     pub(crate) waveform_cache: HashMap<u64, Vec<f32>>,
     waveform_requested: HashSet<u64>,
     pub(crate) lyrics_track_id: Option<u64>,
     pub(crate) lyrics_state: LyricsState,
+    pub(crate) lyrics_focus_idx: f32,
+    pub(crate) lyrics_scroll_y: f32,
 
     pub(crate) search_query: String,
     pub(crate) last_search_query: String,
@@ -247,10 +255,13 @@ impl ScPulseUi {
             cache_size_bytes: args.cache_size_bytes,
             artwork_cache: HashMap::new(),
             artwork_requested: HashSet::new(),
+            current_hd_artwork: None,
             waveform_cache: HashMap::new(),
             waveform_requested: HashSet::new(),
             lyrics_track_id: None,
             lyrics_state: LyricsState::Idle,
+            lyrics_focus_idx: 0.0,
+            lyrics_scroll_y: 0.0,
             search_query: String::new(),
             last_search_query: String::new(),
             is_searching: false,
@@ -426,6 +437,38 @@ impl ScPulseUi {
             visible.extend(self.active_queue[start..].iter().take(6).cloned());
         }
         self.prefetch_tracks(&visible, 24)
+    }
+
+    pub(crate) fn hd_artwork_for(&self, track_id: u64) -> Option<&image::Handle> {
+        if let Some((hd_id, ref handle)) = self.current_hd_artwork {
+            if hd_id == track_id {
+                return Some(handle);
+            }
+        }
+        self.artwork_cache.get(&track_id)
+    }
+
+    pub(crate) fn fetch_hd_artwork_for_track(&self, track: &Track) -> Task<Message> {
+        if self
+            .current_hd_artwork
+            .as_ref()
+            .is_some_and(|(id, _)| *id == track.id)
+        {
+            return Task::none();
+        }
+        let Some(url) = track.artwork_url.clone() else {
+            return Task::none();
+        };
+        let id = track.id;
+        let client = self.media_http.clone();
+        Task::perform(
+            async move {
+                media::fetch_hd_artwork_bytes(client, id, url)
+                    .await
+                    .map(image::Handle::from_bytes)
+            },
+            move |res| Message::HdArtworkLoaded(id, res),
+        )
     }
 
     fn fetch_lyrics_for_track(&mut self, track: &Track) -> Task<Message> {

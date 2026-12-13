@@ -29,7 +29,7 @@ pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
             truncate_str(&t.artist, 26),
             t.duration_ms,
             t.id,
-            app.artwork_cache.get(&t.id),
+            app.hd_artwork_for(t.id),
             app.waveform_cache.get(&t.id).map(|v| v.as_slice()),
         ),
         None => (
@@ -260,7 +260,6 @@ pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
 pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Message> {
     let active_size = if large { 20.0 } else { 14.0 };
     let normal_size = if large { 15.0 } else { 12.0 };
-    let pos_ms = app.seek_preview_ms.unwrap_or(app.display_position_ms);
 
     match &app.lyrics_state {
         LyricsState::Idle => container(
@@ -295,50 +294,60 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                 .into()
         }
         LyricsState::Synced(lines) => {
-            let active_idx = lines
-                .iter()
-                .rposition(|l| l.time_ms <= pos_ms + 300)
-                .unwrap_or(0);
-
-            // Show a focused rolling window around the active lyric line (matches the reference!)
-            let window_before = if large { 4 } else { 3 };
-            let window_after = if large { 6 } else { 5 };
-            let start = active_idx.saturating_sub(window_before);
-            let end = (active_idx + window_after + 1).min(lines.len());
+            let focus = app.lyrics_focus_idx;
+            let spacing = if large { 14 } else { 9 };
+            let bar_max_h = if large { 24.0 } else { 18.0 };
 
             let mut col = column![]
-                .spacing(if large { 12 } else { 8 })
+                .spacing(spacing)
+                .padding(iced::Padding {
+                    top: if large { 80.0 } else { 40.0 },
+                    right: 8.0,
+                    bottom: if large { 180.0 } else { 100.0 },
+                    left: 0.0,
+                })
                 .width(Length::Fill);
-            for (idx, line) in lines.iter().enumerate().take(end).skip(start) {
-                let is_active = idx == active_idx;
-                let line_color = if is_active {
-                    theme::ACCENT_BRIGHT
-                } else if idx < active_idx {
+
+            for (idx, line) in lines.iter().enumerate() {
+                let dist = (idx as f32 - focus).abs();
+                // Smooth cubic ease-out proximity [0.0..=1.0] for Apple-Music-style line transitions
+                let raw_prox = (1.0 - dist).clamp(0.0, 1.0);
+                let prox = raw_prox * raw_prox * (3.0 - 2.0 * raw_prox);
+
+                let font_size = normal_size + (active_size - normal_size) * prox;
+                let base_color = if (idx as f32) < focus {
                     theme::TEXT_DIM
                 } else {
                     theme::TEXT_MUTED
                 };
+                let line_color = lerp_color(base_color, theme::ACCENT_BRIGHT, prox);
 
-                let item: Element<'_, Message> = if is_active {
+                let bar_h = (bar_max_h * prox).max(0.0);
+                let bar_alpha = prox;
+
+                let item: Element<'_, Message> = if bar_h > 1.5 {
                     row![
                         container(horizontal_space())
                             .width(Length::Fixed(3.0))
-                            .height(Length::Fixed(if large { 24.0 } else { 18.0 }))
-                            .style(|_| container::Style {
-                                background: Some(Background::Color(theme::ACCENT)),
+                            .height(Length::Fixed(bar_h))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(Color {
+                                    a: bar_alpha,
+                                    ..theme::ACCENT
+                                })),
                                 border: Border {
                                     radius: 999.0.into(),
                                     ..Default::default()
                                 },
                                 ..Default::default()
                             }),
-                        text(&line.text).size(active_size).color(line_color),
+                        text(&line.text).size(font_size).color(line_color),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center)
                     .into()
                 } else {
-                    text(&line.text).size(normal_size).color(line_color).into()
+                    text(&line.text).size(font_size).color(line_color).into()
                 };
 
                 col = col.push(
@@ -362,10 +371,21 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
             }
 
             scrollable(col)
+                .id(crate::lyrics_scroll_id())
                 .height(Length::Fill)
                 .style(theme::dark_scrollable)
                 .into()
         }
+    }
+}
+
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
     }
 }
 

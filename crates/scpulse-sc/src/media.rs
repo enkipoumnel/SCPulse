@@ -92,6 +92,43 @@ pub async fn fetch_artwork_bytes(
     None
 }
 
+/// Downloads a sharp 500x500 (falling back to 300x300) HD artwork for the active track
+/// and caches it locally on disk (`art_hd_<id>.img`).
+pub async fn fetch_hd_artwork_bytes(
+    client: MediaHttpClient,
+    track_id: u64,
+    base_artwork_url: String,
+) -> Option<bytes::Bytes> {
+    let cache_path = artwork_cache_dir().map(|d| d.join(format!("art_hd_{track_id}.img")));
+
+    if let Some(ref path) = cache_path {
+        if let Ok(cached) = tokio::fs::read(path).await {
+            if !cached.is_empty() && cached.len() <= 4 * 1024 * 1024 {
+                return Some(bytes::Bytes::from(cached));
+            }
+        }
+    }
+
+    let url_500 = base_artwork_url.replace("-large.", "-t500x500.");
+    let url_300 = base_artwork_url.replace("-large.", "-t300x300.");
+
+    for candidate in [url_500, url_300, base_artwork_url] {
+        if let Ok(resp) = client.get(&candidate).send().await {
+            if resp.status().is_success() {
+                if let Ok(bytes) = resp.bytes().await {
+                    if !bytes.is_empty() && bytes.len() <= 4 * 1024 * 1024 {
+                        if let Some(ref path) = cache_path {
+                            let _ = tokio::fs::write(path, &bytes).await;
+                        }
+                        return Some(bytes);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub async fn fetch_waveform(
     client: MediaHttpClient,
     url: String,
