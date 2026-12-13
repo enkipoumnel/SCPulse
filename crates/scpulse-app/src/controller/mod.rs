@@ -434,7 +434,14 @@ impl CoreController {
                 let sc = self.sc.clone();
                 let bg_tx = self.bg_tx.clone();
                 tokio::spawn(async move {
-                    let res = sc.search_tracks(&query, 30).await;
+                    let mut res = sc.search_tracks(&query, 30).await;
+                    if let Ok(ref tracks) = res {
+                        if tracks.is_empty() {
+                            if let Some(first_word) = query.split_whitespace().next() {
+                                res = sc.search_tracks(first_word, 30).await;
+                            }
+                        }
+                    }
                     let client_id = sc.current_client_id().await;
                     let _ = bg_tx.send(BgResult::SearchFinished {
                         query: title,
