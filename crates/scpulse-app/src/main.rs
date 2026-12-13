@@ -74,7 +74,8 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
 
     let launch_args = GuiLaunchArgs {
         config,
-        username: cached_profile.map(|p| p.username),
+        username: cached_profile.as_ref().map(|p| p.username.clone()),
+        user_avatar_url: cached_profile.as_ref().and_then(|p| p.avatar_url.clone()),
         liked_tracks: cached_likes,
         playlists: cached_playlists,
         history_tracks: cached_history,

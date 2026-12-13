@@ -23,6 +23,7 @@ impl From<RawUser> for UserProfile {
             id: raw.id,
             username: raw.username,
             permalink: raw.permalink,
+            avatar_url: raw.avatar_url,
         }
     }
 }

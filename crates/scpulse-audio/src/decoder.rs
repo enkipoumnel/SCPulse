@@ -485,12 +485,10 @@ impl Iterator for BufferedPcmSource {
 
 impl Source for BufferedPcmSource {
     fn current_frame_len(&self) -> Option<usize> {
-        let remaining = self.chunk.len().saturating_sub(self.idx);
-        if remaining > 0 {
-            Some(remaining)
-        } else {
-            None
-        }
+        // Constant sample_rate and channels for the entire stream: returning `None` prevents
+        // rodio's `UniformSourceIterator` from resetting its resampler state at every 4096-sample
+        // chunk boundary (which otherwise causes periodic 21 Hz crackling/aliasing on 44.1->48 kHz).
+        None
     }
 
     fn channels(&self) -> u16 {
@@ -541,12 +539,7 @@ impl Iterator for SymphoniaStreamSource {
 
 impl Source for SymphoniaStreamSource {
     fn current_frame_len(&self) -> Option<usize> {
-        let remaining = self.samples.len().saturating_sub(self.sample_idx);
-        if remaining > 0 {
-            Some(remaining)
-        } else {
-            None
-        }
+        None
     }
 
     fn channels(&self) -> u16 {

@@ -1,7 +1,6 @@
 use super::{
     build_artist_view, build_artists_view, build_home_view, build_lyrics_body,
     build_playlists_view, build_queue_list, build_settings_view, build_track_list_view, tip,
-    truncate_str,
 };
 use crate::theme;
 use crate::widgets::{self, IconKind};
@@ -260,43 +259,54 @@ pub(super) fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
         "Трек во весь экран",
     );
 
-    let is_compact = app.window_width < 1040.0;
-    let game_mode_btn: Element<'_, Message> = if is_compact {
-        button(widgets::icon(
-            IconKind::GameMode,
-            14.0,
-            theme::TEXT_SECONDARY,
-        ))
-        .on_press(Message::EnterGameMode)
-        .padding(6)
-        .style(theme::ghost_icon_button(false))
-        .into()
-    } else {
+    let game_mode_btn = tip(
         button(
-            row![
-                widgets::icon(IconKind::GameMode, 13.0, theme::TEXT_SECONDARY),
-                text("Game Mode").size(12),
-            ]
-            .spacing(5)
+            container(widgets::icon(
+                IconKind::GameMode,
+                16.0,
+                theme::TEXT_SECONDARY,
+            ))
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .align_x(Alignment::Center)
             .align_y(Alignment::Center),
         )
         .on_press(Message::EnterGameMode)
-        .padding([6, 12])
-        .style(theme::pill_subtle_button)
-        .into()
-    };
+        .padding(0)
+        .style(theme::pill_subtle_button),
+        "Game Mode — скрыть в трей (0% GPU)",
+    );
 
     let account_btn: Element<'_, Message> = if let Some(user) = &app.username {
-        let label = if is_compact {
-            format!("@{}", truncate_str(user, 10))
+        let avatar_el: Element<'_, Message> = if let Some(handle) = app.user_avatar.as_ref() {
+            widgets::track_cover(
+                999,
+                Some(handle),
+                Length::Fixed(32.0),
+                Length::Fixed(32.0),
+                16.0,
+            )
         } else {
-            format!("@{user}")
+            let initial = user
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "U".to_string());
+            container(text(initial).size(13).color(theme::TEXT_ON_ACCENT))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(theme::track_cover_box(999, 16.0))
+                .into()
         };
-        button(text(label).size(12).wrapping(text::Wrapping::None))
-            .on_press(Message::SelectTab(ActiveTab::Settings))
-            .padding([7, 12])
-            .style(theme::pill_subtle_button)
-            .into()
+        tip(
+            button(avatar_el)
+                .on_press(Message::SelectTab(ActiveTab::Settings))
+                .padding(0)
+                .style(theme::ghost_icon_button(false)),
+            "Настройки аккаунта SoundCloud",
+        )
     } else {
         button(text("Войти").size(12).wrapping(text::Wrapping::None))
             .on_press(Message::LoginWithWebView)

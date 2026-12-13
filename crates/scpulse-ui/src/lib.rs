@@ -66,6 +66,7 @@ pub enum Message {
     ArtworkLoaded(u64, Option<image::Handle>),
     HdArtworkLoaded(u64, Option<image::Handle>),
     ArtistAvatarLoaded(u64, Option<image::Handle>),
+    UserAvatarLoaded(Option<image::Handle>),
     WaveformLoaded(u64, Option<Vec<f32>>),
     LyricsLoaded(u64, LyricsState),
 
@@ -166,6 +167,7 @@ pub(crate) fn lyrics_scroll_id() -> scrollable::Id {
 pub struct GuiLaunchArgs {
     pub config: AppConfig,
     pub username: Option<String>,
+    pub user_avatar_url: Option<String>,
     pub liked_tracks: Vec<Track>,
     pub playlists: Vec<Playlist>,
     pub history_tracks: Vec<Track>,
@@ -197,6 +199,7 @@ pub struct ScPulseUi {
     pub(crate) fullscreen_player: bool,
 
     pub(crate) username: Option<String>,
+    pub(crate) user_avatar: Option<image::Handle>,
     pub(crate) liked_tracks: Vec<Track>,
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) stream_feed: Vec<Track>,
@@ -276,6 +279,7 @@ impl ScPulseUi {
             right_panel_mode: RightPanelMode::Queue,
             fullscreen_player: false,
             username: args.username,
+            user_avatar: None,
             liked_tracks: args.liked_tracks,
             playlists: args.playlists,
             stream_feed: Vec::new(),
@@ -330,15 +334,20 @@ impl ScPulseUi {
         };
 
         let prefetch = app.prefetch_visible_media();
+        let avatar_task = args
+            .user_avatar_url
+            .map(|url| app.fetch_user_avatar(url))
+            .unwrap_or_else(Task::none);
+        let init_tasks = Task::batch([prefetch, avatar_task]);
 
         if start_minimized {
-            (app, prefetch)
+            (app, init_tasks)
         } else {
             let (id, open_task) = open_main_window();
             app.main_window = Some(id);
             (
                 app,
-                Task::batch([open_task.map(Message::WindowOpened), prefetch]),
+                Task::batch([open_task.map(Message::WindowOpened), init_tasks]),
             )
         }
     }
@@ -576,6 +585,21 @@ impl ScPulseUi {
             }
         }
         self.artwork_cache.get(&track_id)
+    }
+
+    pub(crate) fn fetch_user_avatar(&self, avatar_url: String) -> Task<Message> {
+        let hd_url = avatar_url
+            .replace("-large.", "-t300x300.")
+            .replace("-badge.", "-t300x300.");
+        let client = self.media_http.clone();
+        Task::perform(
+            async move {
+                media::fetch_artwork_bytes(client, 999_999_999_001, hd_url)
+                    .await
+                    .map(image::Handle::from_bytes)
+            },
+            Message::UserAvatarLoaded,
+        )
     }
 
     pub(crate) fn artist_avatar_for(&self, artist_id: u64) -> Option<&image::Handle> {
@@ -842,6 +866,7 @@ mod tests {
         let (ui, _task) = ScPulseUi::boot(GuiLaunchArgs {
             config: AppConfig::default(),
             username: Some("tester".into()),
+            user_avatar_url: None,
             liked_tracks: vec![
                 sample_track(1, "Velvet Arithmetic", "Juno Arkwright"),
                 sample_track(2, "hollow", "mirai"),

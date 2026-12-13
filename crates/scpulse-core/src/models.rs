@@ -83,6 +83,8 @@ pub struct UserProfile {
     pub id: u64,
     pub username: String,
     pub permalink: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

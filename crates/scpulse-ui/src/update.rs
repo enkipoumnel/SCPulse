@@ -211,6 +211,12 @@ impl ScPulseUi {
                 }
                 Task::none()
             }
+            Message::UserAvatarLoaded(maybe_handle) => {
+                if let Some(handle) = maybe_handle {
+                    self.user_avatar = Some(handle);
+                }
+                Task::none()
+            }
             Message::WaveformLoaded(id, maybe_samples) => {
                 if let Some(samples) = maybe_samples {
                     if self.waveform_cache.len() >= MAX_WAVEFORM_CACHE {
@@ -703,6 +709,7 @@ impl ScPulseUi {
                 }
                 self.confirm_logout = false;
                 self.username = None;
+                self.user_avatar = None;
                 self.liked_tracks.clear();
                 self.playlists.clear();
                 self.stream_feed.clear();
@@ -851,7 +858,11 @@ impl ScPulseUi {
                 self.username = Some(profile.username);
                 self.is_syncing = false;
                 self.status_banner = Some("Аккаунт SoundCloud синхронизирован!".into());
-                Task::none()
+                if let Some(url) = profile.avatar_url {
+                    self.fetch_user_avatar(url)
+                } else {
+                    Task::none()
+                }
             }
             CoreEvent::LikesUpdated(likes) => {
                 self.liked_tracks = likes;
