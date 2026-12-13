@@ -3,22 +3,50 @@ use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, ScPulseUi};
 use iced::font::{Font, Weight};
+use iced::gradient;
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, text, vertical_space,
+    button, column, container, horizontal_space, image, row, scrollable, stack, text,
+    vertical_space,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 const BOLD_FONT: Font = Font {
     weight: Weight::Bold,
     ..Font::DEFAULT
 };
 
+fn cover_handle(idx: usize) -> image::Handle {
+    static HANDLES: OnceLock<[image::Handle; 16]> = OnceLock::new();
+    let arr = HANDLES.get_or_init(|| {
+        [
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_gaming.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_night.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_workout.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_focus.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_phonk.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_hiphop.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_rusrap.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_hyperpop.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_edm.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_dnb.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_rock.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_lofi.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_synthwave.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_techno.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_rnb.jpg").as_slice()),
+            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_ambient.jpg").as_slice()),
+        ]
+    });
+    arr[idx % arr.len()].clone()
+}
+
 struct GenreMix {
     title: &'static str,
     subtitle: &'static str,
     query: &'static str,
-    palette: u8,
+    cover_idx: usize,
 }
 
 const MOOD_MIXES: &[GenreMix] = &[
@@ -26,25 +54,25 @@ const MOOD_MIXES: &[GenreMix] = &[
         title: "Для каток",
         subtitle: "Phonk, Trap, Bass — буст на ФПС",
         query: "phonk drift gaming montage trap",
-        palette: 0,
+        cover_idx: 0,
     },
     GenreMix {
         title: "Ночной вайб",
         subtitle: "Атмосферный клауд-рэп и чилл",
         query: "cloud rap night vibe atmospheric chill",
-        palette: 2,
+        cover_idx: 1,
     },
     GenreMix {
         title: "Энергия и зал",
         subtitle: "Hardstyle, агрессивный рэп, драйв",
         query: "hardstyle gym workout aggressive phonk",
-        palette: 1,
+        cover_idx: 2,
     },
     GenreMix {
         title: "Фокус и работа",
         subtitle: "Lo-Fi, эмбиент и спокойный бит",
         query: "lofi beats study focus chillhop",
-        palette: 3,
+        cover_idx: 3,
     },
 ];
 
@@ -53,73 +81,73 @@ const GENRE_MIXES: &[GenreMix] = &[
         title: "Phonk & Drift",
         subtitle: "Brazilian, Memphis, Drift",
         query: "drift phonk brazilian phonk",
-        palette: 1,
+        cover_idx: 4,
     },
     GenreMix {
         title: "Hip-Hop & Trap",
         subtitle: "Свежий трэп и хип-хоп",
         query: "trap hip hop 2025",
-        palette: 0,
+        cover_idx: 5,
     },
     GenreMix {
         title: "Русский рэп",
         subtitle: "Новинки и хиты сцены",
         query: "русский рэп новинки",
-        palette: 3,
+        cover_idx: 6,
     },
     GenreMix {
         title: "Hyperpop & Glitch",
         subtitle: "Hyperpop, Sigilkore, Digicore",
         query: "hyperpop glitchcore digicore",
-        palette: 2,
+        cover_idx: 7,
     },
     GenreMix {
         title: "Electronic & EDM",
         subtitle: "House, Bass, Club",
         query: "electronic edm bass house",
-        palette: 0,
+        cover_idx: 8,
     },
     GenreMix {
         title: "Drum & Bass",
         subtitle: "Liquid, Neurofunk, Jump Up",
         query: "drum and bass liquid dnb",
-        palette: 2,
+        cover_idx: 9,
     },
     GenreMix {
         title: "Rock & Post-Punk",
         subtitle: "Пост-панк, инди, альт-рок",
         query: "russian post punk indie rock",
-        palette: 1,
+        cover_idx: 10,
     },
     GenreMix {
         title: "Lo-Fi & Chillhop",
         subtitle: "Тёплый бит на фон",
         query: "lofi chillhop jazzhop",
-        palette: 3,
+        cover_idx: 11,
     },
     GenreMix {
         title: "Synthwave & Retro",
         subtitle: "Неон 80-х и Darksynth",
         query: "synthwave retrowave darksynth",
-        palette: 0,
+        cover_idx: 12,
     },
     GenreMix {
         title: "Techno & Hardstyle",
         subtitle: "Рейв, Rawstyle, Hard Techno",
         query: "hard techno hardstyle rave",
-        palette: 1,
+        cover_idx: 13,
     },
     GenreMix {
         title: "Dark R&B & Soul",
         subtitle: "Мягкий вокал и ночной грув",
         query: "dark rnb chill soul",
-        palette: 2,
+        cover_idx: 14,
     },
     GenreMix {
         title: "Ambient & OST",
         subtitle: "Космос, саундтреки, релакс",
         query: "ambient atmospheric soundtrack",
-        palette: 3,
+        cover_idx: 15,
     },
 ];
 
@@ -130,7 +158,10 @@ pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
             .padding([6, 14])
             .style(theme::pill_subtle_button),
         column![
-            text("Для вас").size(22).font(BOLD_FONT).color(theme::TEXT_PRIMARY),
+            text("Для вас")
+                .size(22)
+                .font(BOLD_FONT)
+                .color(theme::TEXT_PRIMARY),
             text("Персональные волны, подборки по настроению и жанровые плейлисты SoundCloud")
                 .size(12)
                 .color(theme::TEXT_MUTED),
@@ -208,17 +239,28 @@ pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
             left: 0.0,
         });
 
-    // Auto-discovered Top Artists from user's likes & listening history
+    // Auto-discovered Top Artists from user's likes & listening history (deterministic order!)
     let top_artists = compute_top_artists(app);
     if !top_artists.is_empty() {
         let mut artist_row = row![].spacing(10).width(Length::Fill);
         for (artist_name, artist_id, track_count, sample_track_id, sample_permalink) in top_artists {
+            // Prefer real SoundCloud artist avatar if synced, else fallback to their track cover
+            let fav_avatar = artist_id
+                .and_then(|aid| app.artist_avatar_for(aid))
+                .or_else(|| {
+                    app.favorite_artists
+                        .iter()
+                        .find(|a| a.username.eq_ignore_ascii_case(&artist_name))
+                        .and_then(|a| app.artist_avatar_for(a.id))
+                });
+            let art_handle = fav_avatar.or_else(|| app.artwork_cache.get(&sample_track_id));
+
             let thumb = widgets::track_cover(
                 sample_track_id,
-                app.artwork_cache.get(&sample_track_id),
-                Length::Fixed(52.0),
-                Length::Fixed(52.0),
-                26.0,
+                art_handle,
+                Length::Fixed(54.0),
+                Length::Fixed(54.0),
+                27.0,
             );
             let card = button(
                 column![
@@ -291,7 +333,10 @@ fn special_action_card<'a>(
         });
 
     let body = column![
-        text(title).size(15).font(BOLD_FONT).color(theme::TEXT_PRIMARY),
+        text(title)
+            .size(15)
+            .font(BOLD_FONT)
+            .color(theme::TEXT_PRIMARY),
         vertical_space(),
         row![
             text(subtitle)
@@ -322,52 +367,82 @@ fn build_mix_grid(mixes: &'static [GenreMix], cols: usize) -> Element<'static, M
     for chunk in mixes.chunks(cols) {
         let mut r = row![].spacing(10).width(Length::Fill);
         for mix in chunk {
+            let bg_photo = image(cover_handle(mix.cover_idx))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill);
+
             let play_badge = container(widgets::icon(IconKind::Play, 10.0, theme::TEXT_PRIMARY))
                 .width(Length::Fixed(28.0))
                 .height(Length::Fixed(28.0))
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center)
                 .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                    background: Some(Background::Color(Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.30))),
                     border: Border {
-                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.35),
                         width: 1.0,
                         radius: 999.0.into(),
                     },
                     ..Default::default()
                 });
 
-            let body = column![
-                vertical_space(),
-                row![
-                    column![
-                        text(mix.title)
-                            .size(14)
-                            .font(BOLD_FONT)
-                            .color(theme::TEXT_PRIMARY),
-                        text(mix.subtitle).size(11).color(theme::TEXT_SECONDARY),
+            let overlay_fg = container(
+                column![
+                    vertical_space(),
+                    row![
+                        column![
+                            text(mix.title)
+                                .size(14)
+                                .font(BOLD_FONT)
+                                .color(Color::WHITE),
+                            text(mix.subtitle)
+                                .size(11)
+                                .color(Color::from_rgba(235.0 / 255.0, 228.0 / 255.0, 252.0 / 255.0, 0.88)),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        play_badge,
                     ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    play_badge,
+                    .spacing(6)
+                    .align_y(Alignment::End),
                 ]
-                .spacing(6)
-                .align_y(Alignment::End),
-            ]
-            .padding(12)
+                .padding(12)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
             .width(Length::Fill)
-            .height(Length::Fill);
+            .height(Length::Fill)
+            .style(|_| {
+                let scrim = gradient::Linear::new(Radians(std::f32::consts::PI))
+                    .add_stop(0.0, Color::from_rgba(16.0 / 255.0, 10.0 / 255.0, 32.0 / 255.0, 0.18))
+                    .add_stop(0.55, Color::from_rgba(16.0 / 255.0, 10.0 / 255.0, 32.0 / 255.0, 0.56))
+                    .add_stop(1.0, Color::from_rgba(14.0 / 255.0, 9.0 / 255.0, 28.0 / 255.0, 0.90));
+                container::Style {
+                    background: Some(Background::Gradient(Gradient::Linear(scrim))),
+                    border: Border {
+                        color: Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.24),
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+
+            let card_visual = stack![bg_photo, overlay_fg]
+                .width(Length::Fill)
+                .height(Length::Fill);
 
             r = r.push(
-                button(body)
+                button(card_visual)
                     .on_press(Message::PlayGenreMix {
                         title: mix.title.to_string(),
                         query: mix.query.to_string(),
                     })
                     .width(Length::FillPortion(1))
-                    .height(Length::Fixed(92.0))
+                    .height(Length::Fixed(104.0))
                     .padding(0)
-                    .style(theme::mix_card_button(mix.palette)),
+                    .style(theme::track_row_button(false)),
             );
         }
         for _ in chunk.len()..cols {
@@ -404,7 +479,11 @@ fn compute_top_artists(app: &ScPulseUi) -> Vec<(String, Option<u64>, usize, u64,
             });
     }
     let mut list: Vec<_> = counts.into_values().collect();
-    list.sort_by(|a, b| b.2.cmp(&a.2));
+    // Deterministic tie-breaker so artists with identical track counts never flicker/swap on redraw!
+    list.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
     list.truncate(5);
     list
 }

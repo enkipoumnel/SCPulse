@@ -568,6 +568,32 @@ impl ScPulseUi {
                 let tracks_task = self.prefetch_tracks(&visible, max_count);
                 return Task::batch([avatar_task, tracks_task]);
             }
+            ActiveTab::ForYou => {
+                // Prefetch sample track covers for the auto-discovered Top Artists row
+                let mut artist_counts: HashMap<String, (usize, Track)> = HashMap::new();
+                for t in self.liked_tracks.iter().chain(self.history_tracks.iter()) {
+                    let key = t.artist.trim().to_lowercase();
+                    if key.is_empty() || key == "unknown artist" {
+                        continue;
+                    }
+                    artist_counts
+                        .entry(key)
+                        .and_modify(|e| e.0 += 1)
+                        .or_insert_with(|| (1, t.clone()));
+                }
+                let mut top: Vec<(String, usize, Track)> = artist_counts
+                    .into_iter()
+                    .map(|(k, (c, t))| (k, c, t))
+                    .collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                for (_, _, t) in top.into_iter().take(6) {
+                    push_unique(t);
+                }
+                let avatar_task = self.prefetch_artist_avatars();
+                let max_count = visible.len().min(64);
+                let tracks_task = self.prefetch_tracks(&visible, max_count);
+                return Task::batch([avatar_task, tracks_task]);
+            }
             _ => {}
         }
         // Also prefetch first 8 upcoming queue items for the right panel
