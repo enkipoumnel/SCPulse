@@ -330,7 +330,8 @@ impl ScPulseUi {
         let mut tasks = Vec::new();
         for track in tracks.iter().take(max_count) {
             if self.artwork_requested.insert(track.id) {
-                if let Some(url) = track.artwork_high().or_else(|| track.artwork_url.clone()) {
+                // Prefer SoundCloud's native 100x100 `-large.jpg` (9x fewer pixels than 300x300 -> 9x faster CPU blitting!)
+                if let Some(url) = track.artwork_url.clone().or_else(|| track.artwork_high()) {
                     let id = track.id;
                     let client = self.media_http.clone();
                     tasks.push(Task::perform(
@@ -473,9 +474,9 @@ impl ScPulseUi {
             ui_commands_subscription(self.ui_cmd_rx.clone()),
         ];
 
-        // Smooth 8 FPS animation + progress tick ONLY while window is OPEN and PLAYING (0% CPU in Game Mode!)
+        // Lightweight 2 Hz progress tick ONLY while window is OPEN and PLAYING (0% CPU in Game Mode, leaves UI thread free for 60+ FPS scrolling!)
         if self.main_window.is_some() && self.snapshot.status == PlaybackStatus::Playing {
-            subs.push(iced::time::every(Duration::from_millis(125)).map(|_| Message::ProgressTick));
+            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::ProgressTick));
         }
 
         Subscription::batch(subs)

@@ -67,8 +67,8 @@ impl ScPulseUi {
             }
             Message::ProgressTick => {
                 if self.snapshot.status == PlaybackStatus::Playing {
-                    self.display_position_ms = self.display_position_ms.saturating_add(125);
-                    self.anim_phase = (self.anim_phase + 0.38) % (std::f32::consts::TAU * 4.0);
+                    self.display_position_ms = self.display_position_ms.saturating_add(500);
+                    self.anim_phase = (self.anim_phase + 0.75) % (std::f32::consts::TAU * 4.0);
                 }
                 Task::none()
             }

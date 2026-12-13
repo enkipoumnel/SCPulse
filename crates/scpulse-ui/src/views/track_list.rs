@@ -1,4 +1,4 @@
-use super::{tip, truncate_str, PAGE_SIZE};
+use super::{truncate_str, PAGE_SIZE};
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, ScPulseUi};
@@ -85,29 +85,22 @@ pub(super) fn build_waveform_track_row<'a>(
         .width(Length::Fixed(42.0))
         .color(theme::TEXT_MUTED);
 
-    let heart_btn = tip(
-        button(widgets::icon(
-            if track.liked {
-                IconKind::HeartFilled
-            } else {
-                IconKind::Heart
-            },
-            14.0,
-            if track.liked {
-                theme::ACCENT
-            } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::ToggleLikeTrack(track.clone()))
-        .padding(6)
-        .style(theme::ghost_icon_button(track.liked)),
+    let heart_btn = button(widgets::icon(
         if track.liked {
-            "Убрать из избранного"
+            IconKind::HeartFilled
         } else {
-            "Добавить в избранное"
+            IconKind::Heart
         },
-    );
+        14.0,
+        if track.liked {
+            theme::ACCENT
+        } else {
+            theme::TEXT_MUTED
+        },
+    ))
+    .on_press(Message::ToggleLikeTrack(track.clone()))
+    .padding(6)
+    .style(theme::ghost_icon_button(track.liked));
 
     let row_inner = if is_narrow {
         row![cover, play_btn, meta, duration, heart_btn]
