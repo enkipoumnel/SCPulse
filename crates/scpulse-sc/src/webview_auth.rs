@@ -161,17 +161,93 @@ fn allocate_ephemeral_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-/// Opens a visible temporary browser window directly to SoundCloud's DataDome CAPTCHA page so the
-/// user can solve the human verification themselves. Once solved, captures the resulting `datadome`
-/// cookie and immediately terminates the browser process (0 MB left in RAM).
+/// Opens a visible temporary browser window hosting SoundCloud's DataDome CAPTCHA inside an `<iframe>`
+/// served from `127.0.0.1` so DataDome's `window.parent.postMessage` delivers the issued `datadome`
+/// cookie immediately when the user solves the challenge, then closes the browser (0 MB left in RAM).
 pub async fn solve_datadome_captcha_in_window(
     captcha_url: &str,
     user_agent: &str,
     proxy_url: Option<&str>,
 ) -> Result<String, WebViewAuthError> {
     let browser_bin = find_browser_executable().ok_or(WebViewAuthError::BrowserNotFound)?;
-    let debug_port =
-        allocate_ephemeral_port().map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+    let local_port = listener
+        .local_addr()
+        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?
+        .port();
+
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<String>();
+    let done_tx_slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(done_tx)));
+    let iframe_src_escaped = captcha_url
+        .replace('&', "&amp;")
+        .replace('"', "&quot;");
+
+    let html_page = format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SCPulse — SoundCloud Verification</title>
+<style>
+html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #141418; }}
+iframe {{ border: 0; width: 100%; height: 100%; display: block; }}
+</style>
+</head>
+<body>
+<iframe src="{iframe_src_escaped}" allow="autoplay; fullscreen"></iframe>
+<script>
+window.addEventListener("message", function(ev) {{
+  try {{
+    var payload = (typeof ev.data === "string") ? ev.data : JSON.stringify(ev.data);
+    if (payload && payload.indexOf("datadome=") !== -1) {{
+      fetch("/done", {{ method: "POST", body: payload }}).catch(function(){{}});
+    }}
+  }} catch (e) {{}}
+}});
+</script>
+</body>
+</html>"#
+    );
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let html = html_page.clone();
+            let slot = done_tx_slot.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("POST /done") {
+                    let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                    if let Some(cookie_val) = extract_datadome_value(body) {
+                        if let Some(tx) = slot.lock().await.take() {
+                            let _ = tx.send(cookie_val);
+                        }
+                    }
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
 
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -181,13 +257,11 @@ pub async fn solve_datadome_captcha_in_window(
     std::fs::create_dir_all(&temp_profile)
         .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
 
-    info!("Opening visible browser window for user CAPTCHA verification...");
+    info!("Opening visible browser window for user CAPTCHA verification (127.0.0.1:{local_port})...");
 
     let mut cmd = Command::new(&browser_bin);
-    cmd.arg(format!("--app={captcha_url}"))
+    cmd.arg(format!("--app=http://127.0.0.1:{local_port}/"))
         .arg(format!("--user-data-dir={}", temp_profile.display()))
-        .arg(format!("--remote-debugging-port={debug_port}"))
-        .arg("--remote-allow-origins=*")
         .arg(format!("--user-agent={user_agent}"))
         .arg("--window-size=480,660")
         .arg("--no-first-run")
@@ -196,7 +270,8 @@ pub async fn solve_datadome_captcha_in_window(
         .arg("--disable-sync");
 
     if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
-        cmd.arg(format!("--proxy-server={}", proxy.trim()));
+        cmd.arg(format!("--proxy-server={}", proxy.trim()))
+            .arg("--proxy-bypass-list=127.0.0.1;localhost");
     }
 
     let mut child = cmd
@@ -206,97 +281,45 @@ pub async fn solve_datadome_captcha_in_window(
         .spawn()
         .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
 
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
-
-    let version_endpoint = format!("http://127.0.0.1:{debug_port}/json/version");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-    let mut initial_datadome: Option<String> = None;
-    let mut solved_cookie: Option<String> = None;
-
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
-        }
-
-        if let Ok(resp) = http.get(&version_endpoint).send().await {
-            if let Ok(info) = resp.json::<CdpVersionInfo>().await {
-                if let Some(ws_url) = info.ws_url {
-                    if let Ok(Some(cookie_val)) = poll_named_cookie_over_cdp(&ws_url, "datadome").await {
-                        if initial_datadome.is_none() {
-                            // Capture initial pre-solve cookie (if any) or check if page already navigated away
-                            if !is_still_on_captcha_page(&http, debug_port).await {
-                                solved_cookie = Some(cookie_val);
-                                let _ = close_browser_over_cdp(&ws_url).await;
-                                break;
-                            }
-                            initial_datadome = Some(cookie_val);
-                        } else if initial_datadome.as_deref() != Some(cookie_val.as_str())
-                            || !is_still_on_captcha_page(&http, debug_port).await
-                        {
-                            info!("User completed CAPTCHA; captured fresh datadome cookie!");
-                            solved_cookie = Some(cookie_val);
-                            let _ = close_browser_over_cdp(&ws_url).await;
-                            break;
-                        }
-                    }
+    let result = tokio::select! {
+        res = &mut done_rx => {
+            match res {
+                Ok(cookie) => {
+                    info!("User completed CAPTCHA; received datadome cookie via postMessage!");
+                    Ok(cookie)
                 }
+                Err(_) => Err(WebViewAuthError::CancelledByUser),
             }
         }
+        _ = child.wait() => {
+            Err(WebViewAuthError::CancelledByUser)
+        }
+        _ = tokio::time::sleep(Duration::from_secs(180)) => {
+            Err(WebViewAuthError::TimedOut)
+        }
+    };
 
-        tokio::time::sleep(Duration::from_millis(600)).await;
-    }
-
+    server_task.abort();
     let _ = child.kill().await;
     let _ = child.wait().await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let _ = std::fs::remove_dir_all(&temp_profile);
 
-    match solved_cookie {
-        Some(c) => Ok(c),
-        None if tokio::time::Instant::now() >= deadline => Err(WebViewAuthError::TimedOut),
-        None => Err(WebViewAuthError::CancelledByUser),
-    }
+    result
 }
 
-async fn is_still_on_captcha_page(http: &reqwest::Client, debug_port: u16) -> bool {
-    let list_url = format!("http://127.0.0.1:{debug_port}/json/list");
-    if let Ok(resp) = http.get(&list_url).send().await {
-        if let Ok(pages) = resp.json::<serde_json::Value>().await {
-            if let Some(arr) = pages.as_array() {
-                return arr.iter().any(|p| {
-                    p.get("url")
-                        .and_then(|u| u.as_str())
-                        .is_some_and(|u| u.contains("captcha-delivery.com"))
-                });
-            }
-        }
+pub(crate) fn extract_datadome_value(raw: &str) -> Option<String> {
+    let idx = raw.find("datadome=")?;
+    let after = &raw[idx + "datadome=".len()..];
+    let val: String = after
+        .chars()
+        .take_while(|&c| c != ';' && c != '"' && c != '\'' && c != '}' && !c.is_whitespace())
+        .collect();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
     }
-    true
-}
-
-async fn poll_named_cookie_over_cdp(ws_url: &str, cookie_name: &str) -> Result<Option<String>, String> {
-    let response = cdp_single_command(ws_url, r#"{"id":1,"method":"Storage.getCookies"}"#).await?;
-    let json: serde_json::Value =
-        serde_json::from_str(&response).map_err(|e| format!("Invalid CDP JSON: {e}"))?;
-
-    if let Some(cookies) = json
-        .get("result")
-        .and_then(|r| r.get("cookies"))
-        .and_then(|c| c.as_array())
-    {
-        for cookie in cookies {
-            let name = cookie.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let value = cookie.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            if name == cookie_name && !value.is_empty() {
-                return Ok(Some(value.to_string()));
-            }
-        }
-    }
-    Ok(None)
 }
 
 async fn poll_cookies_over_cdp(ws_url: &str) -> Result<Option<String>, String> {
@@ -462,5 +485,14 @@ mod tests {
             .map(|(i, b)| b ^ mask[i % 4])
             .collect();
         assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn extracts_datadome_cookie_from_postmessage_json() {
+        let msg = r#"{"eventType":"passed","cookie":"datadome=AbCdEf123456_xyz~789; Max-Age=31536000; Domain=.soundcloud.com; Path=/"}"#;
+        assert_eq!(
+            extract_datadome_value(msg).as_deref(),
+            Some("AbCdEf123456_xyz~789")
+        );
     }
 }

@@ -201,7 +201,7 @@ fn build_center_content(app: &ScPulseUi) -> Element<'_, Message> {
         }
 
         banner_row = banner_row.push(
-            button(text("✕").size(12))
+            button(text("X").size(12))
                 .on_press(Message::DismissBanner)
                 .style(theme::ghost_icon_button(false)),
         );
