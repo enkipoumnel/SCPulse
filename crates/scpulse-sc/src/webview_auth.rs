@@ -11,13 +11,15 @@ use tracing::{debug, info, warn};
 
 #[derive(Debug, Error)]
 pub enum WebViewAuthError {
-    #[error("No compatible Chromium browser (Chrome / Edge / Brave / Vivaldi / Opera) found on system. You can paste oauth_token manually instead.")]
-    BrowserNotFound,
-    #[error("Login window was closed before authentication completed")]
+    #[error("Открыто окно входа в браузере по умолчанию. Автозахват токена доступен для Chromium-браузеров; для Firefox/других браузеров скопируйте cookie `oauth_token` и вставьте в Настройках.")]
+    OpenedInDefaultBrowser,
+    #[error("Не удалось открыть браузер по умолчанию: {0}. Вы можете вставить oauth_token вручную в Настройках.")]
+    BrowserNotFound(String),
+    #[error("Окно входа было закрыто до завершения авторизации")]
     CancelledByUser,
-    #[error("Login timed out after 5 minutes")]
+    #[error("Время ожидания входа истекло (5 минут)")]
     TimedOut,
-    #[error("Failed to launch temporary login window: {0}")]
+    #[error("Не удалось запустить окно входа: {0}")]
     ProcessError(String),
 }
 
@@ -33,7 +35,11 @@ struct CdpVersionInfo {
 /// As soon as SoundCloud sets the `oauth_token` cookie, the helper immediately kills the browser
 /// process tree and wipes the temporary profile directory so **0 bytes of WebView/Edge remain in RAM**.
 pub async fn login_via_temporary_webview(proxy_url: Option<&str>) -> Result<String, WebViewAuthError> {
-    let browser_bin = find_browser_executable().ok_or(WebViewAuthError::BrowserNotFound)?;
+    let Some(browser_bin) = find_browser_executable() else {
+        open_url_in_system_browser("https://soundcloud.com/signin")
+            .map_err(WebViewAuthError::BrowserNotFound)?;
+        return Err(WebViewAuthError::OpenedInDefaultBrowser);
+    };
     let debug_port = allocate_ephemeral_port().map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
 
     let unique = SystemTime::now()
@@ -119,41 +125,184 @@ pub async fn login_via_temporary_webview(proxy_url: Option<&str>) -> Result<Stri
     }
 }
 
-fn find_browser_executable() -> Option<PathBuf> {
-    let system_candidates = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-        r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
-        r"C:\Program Files\Vivaldi\Application\vivaldi.exe",
-    ];
-    for path in system_candidates {
-        let p = PathBuf::from(path);
-        if p.exists() {
-            return Some(p);
+/// Opens a URL in the OS default web browser (universal across Linux, Windows, macOS).
+pub fn open_url_in_system_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open")
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    status
+        .map(|_| ())
+        .map_err(|e| format!("failed to launch system browser: {e}"))
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let base = PathBuf::from(local_app_data);
-        let user_candidates = [
-            r"Google\Chrome\Application\chrome.exe",
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-            r"Vivaldi\Application\vivaldi.exe",
-            r"Yandex\YandexBrowser\Application\browser.exe",
-            r"Programs\Opera GX\opera.exe",
-            r"Programs\Opera\opera.exe",
-        ];
-        for rel in user_candidates {
-            let p = base.join(rel);
-            if p.exists() {
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn default_linux_chromium_browser() -> Option<PathBuf> {
+    // 1) Check $BROWSER environment variable
+    if let Ok(browser_env) = std::env::var("BROWSER") {
+        let first = browser_env.split(':').next().unwrap_or("").trim();
+        let lower = first.to_ascii_lowercase();
+        if ["chrom", "brave", "vivaldi", "edge", "opera", "thorium", "helium"]
+            .iter()
+            .any(|k| lower.contains(k))
+        {
+            let p = PathBuf::from(first);
+            if p.is_file() {
                 return Some(p);
+            }
+            if let Some(found) = find_in_path(first) {
+                return Some(found);
+            }
+        }
+    }
+
+    // 2) Query xdg-settings default-web-browser
+    if let Ok(out) = std::process::Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .output()
+    {
+        if out.status.success() {
+            let desktop = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+            let mapped: &[&str] = if desktop.contains("brave") {
+                &["brave", "brave-browser"]
+            } else if desktop.contains("vivaldi") {
+                &["vivaldi-stable", "vivaldi"]
+            } else if desktop.contains("edge") {
+                &["microsoft-edge-stable", "microsoft-edge"]
+            } else if desktop.contains("chromium") {
+                &["chromium", "chromium-browser"]
+            } else if desktop.contains("chrome") {
+                &["google-chrome-stable", "google-chrome"]
+            } else if desktop.contains("opera") {
+                &["opera"]
+            } else if desktop.contains("thorium") {
+                &["thorium-browser"]
+            } else if desktop.contains("helium") {
+                &["helium", "helium-browser"]
+            } else {
+                &[]
+            };
+            for bin in mapped {
+                if let Some(found) = find_in_path(bin) {
+                    return Some(found);
+                }
             }
         }
     }
     None
+}
+
+fn find_browser_executable() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let system_candidates = [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files\Vivaldi\Application\vivaldi.exe",
+        ];
+        for path in system_candidates {
+            let p = PathBuf::from(path);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app_data);
+            let user_candidates = [
+                r"Google\Chrome\Application\chrome.exe",
+                r"Microsoft\Edge\Application\msedge.exe",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"Vivaldi\Application\vivaldi.exe",
+                r"Yandex\YandexBrowser\Application\browser.exe",
+                r"Programs\Opera GX\opera.exe",
+                r"Programs\Opera\opera.exe",
+            ];
+            for rel in user_candidates {
+                let p = base.join(rel);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+        return None;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mac_candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ];
+        for path in mac_candidates {
+            let p = PathBuf::from(path);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        return None;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(default_bin) = default_linux_chromium_browser() {
+            return Some(default_bin);
+        }
+        let linux_candidates = [
+            "chromium",
+            "chromium-browser",
+            "google-chrome-stable",
+            "google-chrome",
+            "brave",
+            "brave-browser",
+            "vivaldi-stable",
+            "vivaldi",
+            "microsoft-edge-stable",
+            "microsoft-edge",
+            "opera",
+            "thorium-browser",
+        ];
+        for bin in linux_candidates {
+            if let Some(found) = find_in_path(bin) {
+                return Some(found);
+            }
+        }
+        None
+    }
 }
 
 fn allocate_ephemeral_port() -> std::io::Result<u16> {
@@ -169,7 +318,7 @@ pub async fn solve_datadome_captcha_in_window(
     user_agent: &str,
     proxy_url: Option<&str>,
 ) -> Result<String, WebViewAuthError> {
-    let browser_bin = find_browser_executable().ok_or(WebViewAuthError::BrowserNotFound)?;
+    let browser_bin = find_browser_executable();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -259,49 +408,76 @@ window.addEventListener("message", function(ev) {{
 
     info!("Opening visible browser window for user CAPTCHA verification (127.0.0.1:{local_port})...");
 
-    let mut cmd = Command::new(&browser_bin);
-    cmd.arg(format!("--app=http://127.0.0.1:{local_port}/"))
-        .arg(format!("--user-data-dir={}", temp_profile.display()))
-        .arg(format!("--user-agent={user_agent}"))
-        .arg("--window-size=480,660")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-extensions")
-        .arg("--disable-sync");
+    let captcha_local_url = format!("http://127.0.0.1:{local_port}/");
+    let mut child = if let Some(bin) = browser_bin {
+        let mut cmd = Command::new(&bin);
+        cmd.arg(format!("--app={captcha_local_url}"))
+            .arg(format!("--user-data-dir={}", temp_profile.display()))
+            .arg(format!("--user-agent={user_agent}"))
+            .arg("--window-size=480,660")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-extensions")
+            .arg("--disable-sync");
 
-    if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
-        cmd.arg(format!("--proxy-server={}", proxy.trim()))
-            .arg("--proxy-bypass-list=127.0.0.1;localhost");
-    }
+        if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
+            cmd.arg(format!("--proxy-server={}", proxy.trim()))
+                .arg("--proxy-bypass-list=127.0.0.1;localhost");
+        }
 
-    let mut child = cmd
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+        Some(
+            cmd.stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?,
+        )
+    } else {
+        open_url_in_system_browser(&captcha_local_url)
+            .map_err(WebViewAuthError::BrowserNotFound)?;
+        None
+    };
 
-    let result = tokio::select! {
-        res = &mut done_rx => {
-            match res {
-                Ok(cookie) => {
-                    info!("User completed CAPTCHA; received datadome cookie via postMessage!");
-                    Ok(cookie)
+    let result = if let Some(ref mut proc_child) = child {
+        tokio::select! {
+            res = &mut done_rx => {
+                match res {
+                    Ok(cookie) => {
+                        info!("User completed CAPTCHA; received datadome cookie via postMessage!");
+                        Ok(cookie)
+                    }
+                    Err(_) => Err(WebViewAuthError::CancelledByUser),
                 }
-                Err(_) => Err(WebViewAuthError::CancelledByUser),
+            }
+            _ = proc_child.wait() => {
+                Err(WebViewAuthError::CancelledByUser)
+            }
+            _ = tokio::time::sleep(Duration::from_secs(180)) => {
+                Err(WebViewAuthError::TimedOut)
             }
         }
-        _ = child.wait() => {
-            Err(WebViewAuthError::CancelledByUser)
-        }
-        _ = tokio::time::sleep(Duration::from_secs(180)) => {
-            Err(WebViewAuthError::TimedOut)
+    } else {
+        tokio::select! {
+            res = &mut done_rx => {
+                match res {
+                    Ok(cookie) => {
+                        info!("User completed CAPTCHA in default browser; received datadome cookie!");
+                        Ok(cookie)
+                    }
+                    Err(_) => Err(WebViewAuthError::CancelledByUser),
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_secs(180)) => {
+                Err(WebViewAuthError::TimedOut)
+            }
         }
     };
 
     server_task.abort();
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    if let Some(mut proc_child) = child {
+        let _ = proc_child.kill().await;
+        let _ = proc_child.wait().await;
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let _ = std::fs::remove_dir_all(&temp_profile);
 
