@@ -118,8 +118,8 @@ pub fn spawn_ram_stream_reader(
         cache_target,
     } = req;
     let capacity = match protocol {
-        StreamProtocol::Hls => 4,
-        _ => 12,
+        StreamProtocol::Hls => 8,
+        _ => 16,
     };
     let (tx, rx) = mpsc::channel::<Result<Bytes, String>>(capacity);
 
@@ -216,13 +216,13 @@ async fn prefetch_hls_segments(
             return Ok(());
         }
         let data = fetch_segment_with_retry(http, &seg.url, cancel_flag).await?;
+
+        // Deliver audio to the decoder BEFORE flushing to disk cache so disk I/O never stalls playback!
+        if tx.send(Ok(data.clone())).await.is_err() {
+            return Ok(());
+        }
         if let Some(writer) = cache_writer.as_mut() {
             writer.write(&data).await;
-        }
-
-        // Backpressures automatically when 4 segments are queued in RAM!
-        if tx.send(Ok(data)).await.is_err() {
-            return Ok(());
         }
     }
 

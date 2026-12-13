@@ -42,6 +42,7 @@ pub struct SymphoniaStreamSource {
     cancel_flag: Arc<AtomicBool>,
     finished_flag: Arc<AtomicBool>,
     finished_notify: Arc<Notify>,
+    emit_telemetry: bool,
 }
 
 impl SymphoniaStreamSource {
@@ -178,6 +179,7 @@ impl SymphoniaStreamSource {
             cancel_flag,
             finished_flag,
             finished_notify,
+            emit_telemetry: true,
         };
 
         if let (true, Some(start_ms)) = (need_manual_skip, seek_ms) {
@@ -340,8 +342,167 @@ impl SymphoniaStreamSource {
     }
 
     fn mark_finished(&self) {
-        self.finished_flag.store(true, Ordering::Relaxed);
-        self.finished_notify.notify_one();
+        if self.emit_telemetry {
+            self.finished_flag.store(true, Ordering::Relaxed);
+            self.finished_notify.notify_one();
+        }
+    }
+
+    /// Wraps this decoder in a decoupled background producer thread with a ~1.5s PCM buffer
+    /// (~512 KB RAM) so the real-time WASAPI audio callback NEVER blocks on network, disk,
+    /// or Symphonia packet decoding.
+    pub fn into_buffered(mut self) -> BufferedPcmSource {
+        const CHUNK_SAMPLES: usize = 4096;
+        const BUFFER_CHUNKS: usize = 32; // ~1.5s stereo 44.1kHz PCM in RAM
+
+        let channels = self.channels.max(1);
+        let sample_rate = self.sample_rate.max(8_000);
+        let base_offset_ms = self.base_offset_ms.clone();
+        let position_ms = self.position_ms.clone();
+        let cancel_flag = self.cancel_flag.clone();
+        let finished_flag = self.finished_flag.clone();
+        let finished_notify = self.finished_notify.clone();
+
+        // Telemetry & EOF notification are owned by the WASAPI playback consumer side
+        // so `position_ms` and track-end reflect what actually came out of the speakers.
+        self.emit_telemetry = false;
+
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(BUFFER_CHUNKS);
+        let dec_cancel = cancel_flag.clone();
+
+        let _ = std::thread::Builder::new()
+            .name("scpulse-dec".to_string())
+            .spawn(move || {
+                let mut chunk = Vec::with_capacity(CHUNK_SAMPLES);
+                loop {
+                    if dec_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    match self.next() {
+                        Some(s) => {
+                            chunk.push(s);
+                            if chunk.len() >= CHUNK_SAMPLES {
+                                let ready = std::mem::replace(
+                                    &mut chunk,
+                                    Vec::with_capacity(CHUNK_SAMPLES),
+                                );
+                                if tx.send(ready).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        None => {
+                            if !chunk.is_empty() && !dec_cancel.load(Ordering::Relaxed) {
+                                let _ = tx.send(chunk);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+
+        BufferedPcmSource {
+            rx,
+            chunk: Vec::new(),
+            idx: 0,
+            channels,
+            sample_rate,
+            emitted_frames: 0,
+            base_offset_ms,
+            position_ms,
+            cancel_flag,
+            finished_flag,
+            finished_notify,
+            finished_sent: false,
+        }
+    }
+}
+
+/// Real-time-safe `rodio::Source` that reads pre-decoded PCM chunks from memory without
+/// ever touching network, disk, or codec decoding on the WASAPI audio thread.
+pub struct BufferedPcmSource {
+    rx: std::sync::mpsc::Receiver<Vec<f32>>,
+    chunk: Vec<f32>,
+    idx: usize,
+    channels: u16,
+    sample_rate: u32,
+    emitted_frames: u64,
+    base_offset_ms: Arc<AtomicU64>,
+    position_ms: Arc<AtomicU64>,
+    cancel_flag: Arc<AtomicBool>,
+    finished_flag: Arc<AtomicBool>,
+    finished_notify: Arc<Notify>,
+    finished_sent: bool,
+}
+
+impl Drop for BufferedPcmSource {
+    fn drop(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Iterator for BufferedPcmSource {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        if self.cancel_flag.load(Ordering::Relaxed) {
+            return None;
+        }
+        while self.idx >= self.chunk.len() {
+            match self.rx.recv() {
+                Ok(next_chunk) => {
+                    self.chunk = next_chunk;
+                    self.idx = 0;
+                }
+                Err(_) => {
+                    if !self.finished_sent && !self.cancel_flag.load(Ordering::Relaxed) {
+                        self.finished_sent = true;
+                        self.finished_flag.store(true, Ordering::Relaxed);
+                        self.finished_notify.notify_one();
+                    }
+                    return None;
+                }
+            }
+        }
+
+        let sample = self.chunk[self.idx];
+        self.idx += 1;
+
+        if self.channels > 0 && self.idx.is_multiple_of(self.channels as usize) {
+            self.emitted_frames += 1;
+            if (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {
+                let played_ms = (self.emitted_frames * 1000) / (self.sample_rate as u64);
+                let base_ms = self.base_offset_ms.load(Ordering::Relaxed);
+                self.position_ms
+                    .store(base_ms.saturating_add(played_ms), Ordering::Relaxed);
+            }
+        }
+
+        Some(sample)
+    }
+}
+
+impl Source for BufferedPcmSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        let remaining = self.chunk.len().saturating_sub(self.idx);
+        if remaining > 0 {
+            Some(remaining)
+        } else {
+            None
+        }
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
     }
 }
 
@@ -360,7 +521,10 @@ impl Iterator for SymphoniaStreamSource {
         let sample = self.samples[self.sample_idx];
         self.sample_idx += 1;
 
-        if self.channels > 0 && self.sample_idx.is_multiple_of(self.channels as usize) {
+        if self.emit_telemetry
+            && self.channels > 0
+            && self.sample_idx.is_multiple_of(self.channels as usize)
+        {
             self.emitted_frames += 1;
             // Update atomic millisecond counter every ~1024 frames (~23ms) to avoid atomic cache contention
             if (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {

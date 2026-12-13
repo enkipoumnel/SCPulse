@@ -144,7 +144,7 @@ impl AudioEngine {
                         match Sink::try_new(&self.stream_handle) {
                             Ok(sink) => {
                                 sink.set_volume(perceptual_volume(self.current_linear_vol));
-                                sink.append(source);
+                                sink.append(source.into_buffered());
                                 if start_paused {
                                     sink.pause();
                                 } else {
