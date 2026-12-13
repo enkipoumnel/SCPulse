@@ -65,10 +65,60 @@ impl ScPulseUi {
                 let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
                 iced::exit()
             }
-            Message::ProgressTick => {
+            Message::FrameTick(now) => {
+                let dt = self
+                    .last_frame
+                    .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+                    .unwrap_or(1.0 / 60.0)
+                    .clamp(0.001, 0.05);
+                self.last_frame = Some(now);
+
                 if self.snapshot.status == PlaybackStatus::Playing {
-                    self.display_position_ms = self.display_position_ms.saturating_add(500);
-                    self.anim_phase = (self.anim_phase + 0.75) % (std::f32::consts::TAU * 4.0);
+                    self.anim_phase = (self.anim_phase + dt * 3.6) % (std::f32::consts::TAU * 4.0);
+                    self.pos_frac_ms += dt * 1000.0;
+                    if self.pos_frac_ms >= 1.0 {
+                        let whole = self.pos_frac_ms as u64;
+                        self.pos_frac_ms -= whole as f32;
+                        self.display_position_ms = self.display_position_ms.saturating_add(whole);
+                    }
+                }
+
+                if self.is_smooth_scrolling {
+                    // Exponential ease-out momentum matching Chrome / SoundCloud web smooth scroll
+                    let alpha = 1.0 - (-14.0 * dt).exp();
+                    self.scroll_current_y += (self.scroll_target_y - self.scroll_current_y) * alpha;
+                    if (self.scroll_target_y - self.scroll_current_y).abs() < 0.35 {
+                        self.scroll_current_y = self.scroll_target_y;
+                        self.is_smooth_scrolling = false;
+                    }
+                    return scrollable::scroll_to(
+                        main_scroll_id(),
+                        scrollable::AbsoluteOffset {
+                            x: 0.0,
+                            y: self.scroll_current_y,
+                        },
+                    );
+                }
+
+                Task::none()
+            }
+            Message::SmoothWheel(delta_px) => {
+                let max_y = self.scroll_max_y.max(0.0);
+                self.scroll_target_y = (self.scroll_target_y + delta_px).clamp(0.0, max_y);
+                if (self.scroll_target_y - self.scroll_current_y).abs() > 0.35 {
+                    self.is_smooth_scrolling = true;
+                    if self.last_frame.is_none() {
+                        self.last_frame = Some(Instant::now());
+                    }
+                }
+                Task::none()
+            }
+            Message::MainScrolled(vp) => {
+                self.scroll_max_y = (vp.content_bounds().height - vp.bounds().height).max(0.0);
+                if !self.is_smooth_scrolling {
+                    let y = vp.absolute_offset().y;
+                    self.scroll_current_y = y;
+                    self.scroll_target_y = y;
                 }
                 Task::none()
             }
@@ -109,15 +159,23 @@ impl ScPulseUi {
                 self.list_page = 0;
                 self.confirm_logout = false;
                 self.confirm_clear_cache = false;
+                self.scroll_current_y = 0.0;
+                self.scroll_target_y = 0.0;
+                self.is_smooth_scrolling = false;
+                let reset_scroll = scrollable::scroll_to(
+                    main_scroll_id(),
+                    scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
                 if tab == ActiveTab::Lyrics {
                     if let Some(track) = self.snapshot.current_track.clone() {
                         return Task::batch([
+                            reset_scroll,
                             self.prefetch_visible_media(),
                             self.fetch_lyrics_for_track(&track),
                         ]);
                     }
                 }
-                self.prefetch_visible_media()
+                Task::batch([reset_scroll, self.prefetch_visible_media()])
             }
             Message::SearchQueryChanged(q) => {
                 self.search_query = q;

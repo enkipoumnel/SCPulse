@@ -2,8 +2,12 @@ use crate::theme;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{self, Widget};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::{container, horizontal_space, image, row, svg};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Rectangle, Size};
+use iced::{
+    event, mouse, Alignment, Background, Border, Color, ContentFit, Element, Event, Length,
+    Rectangle, Size,
+};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
@@ -386,11 +390,165 @@ where
                         width: bar_w,
                         height: bar_h,
                     },
-                    border: Border::default(),
+                    border: Border {
+                        radius: 1.5.into(),
+                        ..Default::default()
+                    },
                     ..Quad::default()
                 },
                 Background::Color(color),
             );
         }
+    }
+}
+
+/// Wraps a `scrollable` to intercept discrete Windows mouse-wheel notches and convert them into
+/// smooth Chrome/SoundCloud-style inertial scrolling driven at native VSync (60–144 FPS).
+pub fn smooth_scroll_area<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    on_wheel: fn(f32) -> Message,
+) -> Element<'a, Message> {
+    Element::new(SmoothScrollArea {
+        content: content.into(),
+        on_wheel,
+    })
+}
+
+struct SmoothScrollArea<'a, Message> {
+    content: Element<'a, Message>,
+    on_wheel: fn(f32) -> Message,
+}
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for SmoothScrollArea<'a, Message> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn tag(&self) -> widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<widget::Tree> {
+        vec![widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &self,
+        tree: &mut widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &self,
+        tree: &mut widget::Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.content
+            .as_widget()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut widget::Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) -> event::Status {
+        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
+            if cursor.is_over(layout.bounds()) {
+                let delta_px = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => -y * 44.0,
+                    mouse::ScrollDelta::Pixels { y, .. } => -y,
+                };
+                if delta_px.abs() > 0.01 {
+                    shell.publish((self.on_wheel)(delta_px));
+                    return event::Status::Captured;
+                }
+            }
+        }
+
+        self.content.as_widget_mut().on_event(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        )
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &widget::Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut widget::Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            translation,
+        )
     }
 }

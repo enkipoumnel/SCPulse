@@ -5,7 +5,7 @@ mod widgets;
 
 use futures_util::SinkExt;
 use iced::keyboard;
-use iced::widget::{image, text_input};
+use iced::widget::{image, scrollable, text_input};
 use iced::{window, Element, Size, Subscription, Task, Theme};
 use scpulse_core::lyrics::LyricsState;
 use scpulse_core::{
@@ -15,7 +15,7 @@ use scpulse_core::{
 use scpulse_sc::media::{self, MediaHttpClient};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 use tracing::info;
 
@@ -56,7 +56,9 @@ pub enum Message {
     WindowResized(Size),
     UiCommand(UiWindowCommand),
     CoreEvent(CoreEvent),
-    ProgressTick,
+    FrameTick(Instant),
+    SmoothWheel(f32),
+    MainScrolled(scrollable::Viewport),
 
     // Async Media Hydration
     ArtworkLoaded(u64, Option<image::Handle>),
@@ -134,6 +136,10 @@ pub(crate) fn search_input_id() -> text_input::Id {
     text_input::Id::new("scpulse-global-search")
 }
 
+pub(crate) fn main_scroll_id() -> scrollable::Id {
+    scrollable::Id::new("scpulse-main-scroll")
+}
+
 pub struct GuiLaunchArgs {
     pub config: AppConfig,
     pub username: Option<String>,
@@ -197,7 +203,15 @@ pub struct ScPulseUi {
 
     pub(crate) snapshot: PlayerSnapshot,
     pub(crate) display_position_ms: u64,
+    pub(crate) pos_frac_ms: f32,
     pub(crate) seek_preview_ms: Option<u64>,
+
+    // VSync smooth animation & Chrome-like inertial scrolling state
+    pub(crate) last_frame: Option<Instant>,
+    pub(crate) scroll_current_y: f32,
+    pub(crate) scroll_target_y: f32,
+    pub(crate) scroll_max_y: f32,
+    pub(crate) is_smooth_scrolling: bool,
 }
 
 impl ScPulseUi {
@@ -254,7 +268,13 @@ impl ScPulseUi {
                 ..Default::default()
             },
             display_position_ms: 0,
+            pos_frac_ms: 0.0,
             seek_preview_ms: None,
+            last_frame: None,
+            scroll_current_y: 0.0,
+            scroll_target_y: 0.0,
+            scroll_max_y: 4000.0,
+            is_smooth_scrolling: false,
         };
 
         let prefetch = app.prefetch_visible_media();
@@ -474,9 +494,12 @@ impl ScPulseUi {
             ui_commands_subscription(self.ui_cmd_rx.clone()),
         ];
 
-        // Lightweight 2 Hz progress tick ONLY while window is OPEN and PLAYING (0% CPU in Game Mode, leaves UI thread free for 60+ FPS scrolling!)
-        if self.main_window.is_some() && self.snapshot.status == PlaybackStatus::Playing {
-            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::ProgressTick));
+        // VSync-locked 60–144 FPS frames ONLY while window is OPEN and (playing OR smooth-scrolling).
+        // Zero CPU & zero GPU in Game Mode (when window is closed to tray)!
+        if self.main_window.is_some()
+            && (self.snapshot.status == PlaybackStatus::Playing || self.is_smooth_scrolling)
+        {
+            subs.push(window::frames().map(Message::FrameTick));
         }
 
         Subscription::batch(subs)

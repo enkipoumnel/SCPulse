@@ -342,11 +342,14 @@ pub(super) fn build_track_list_view<'a>(
         ));
     }
 
-    col = col.push(
+    col = col.push(widgets::smooth_scroll_area(
         scrollable(rows)
+            .id(crate::main_scroll_id())
+            .on_scroll(Message::MainScrolled)
             .height(Length::Fill)
             .style(theme::dark_scrollable),
-    );
+        Message::SmoothWheel,
+    ));
 
     if total_pages > 1 {
         let pager = row![

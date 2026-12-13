@@ -76,9 +76,14 @@ pub(super) fn build_playlists_view(app: &ScPulseUi) -> Element<'_, Message> {
 
     column![
         header,
-        scrollable(list)
-            .height(Length::Fill)
-            .style(theme::dark_scrollable)
+        widgets::smooth_scroll_area(
+            scrollable(list)
+                .id(crate::main_scroll_id())
+                .on_scroll(Message::MainScrolled)
+                .height(Length::Fill)
+                .style(theme::dark_scrollable),
+            Message::SmoothWheel,
+        )
     ]
     .spacing(12)
     .height(Length::Fill)

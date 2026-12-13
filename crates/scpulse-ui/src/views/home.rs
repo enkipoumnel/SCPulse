@@ -13,20 +13,24 @@ pub(super) fn build_home_view(app: &ScPulseUi) -> Element<'_, Message> {
     let feed = build_home_feed_section(app);
     let releases = build_releases_section(app);
 
-    scrollable(
-        column![hero, for_you, feed, releases]
-            .spacing(20)
-            .width(Length::Fill)
-            .padding(Padding {
-                top: 0.0,
-                right: 6.0,
-                bottom: 12.0,
-                left: 0.0,
-            }),
+    widgets::smooth_scroll_area(
+        scrollable(
+            column![hero, for_you, feed, releases]
+                .spacing(20)
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 6.0,
+                    bottom: 12.0,
+                    left: 0.0,
+                }),
+        )
+        .id(crate::main_scroll_id())
+        .on_scroll(Message::MainScrolled)
+        .height(Length::Fill)
+        .style(theme::dark_scrollable),
+        Message::SmoothWheel,
     )
-    .height(Length::Fill)
-    .style(theme::dark_scrollable)
-    .into()
 }
 
 pub(super) fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {

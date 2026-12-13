@@ -1,4 +1,5 @@
 use crate::theme;
+use crate::widgets;
 use crate::{Message, ScPulseUi};
 use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, text, text_input, toggler,
@@ -249,26 +250,30 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::card_box);
 
-    scrollable(
-        column![
-            text("Настройки").size(20).color(theme::TEXT_PRIMARY),
-            account_card,
-            audio_device_card,
-            cache_card,
-            proxy_card,
-            gaming_card,
-        ]
-        .spacing(12)
-        .padding(Padding {
-            top: 0.0,
-            right: 6.0,
-            bottom: 12.0,
-            left: 0.0,
-        }),
+    widgets::smooth_scroll_area(
+        scrollable(
+            column![
+                text("Настройки").size(20).color(theme::TEXT_PRIMARY),
+                account_card,
+                audio_device_card,
+                cache_card,
+                proxy_card,
+                gaming_card,
+            ]
+            .spacing(12)
+            .padding(Padding {
+                top: 0.0,
+                right: 6.0,
+                bottom: 12.0,
+                left: 0.0,
+            }),
+        )
+        .id(crate::main_scroll_id())
+        .on_scroll(Message::MainScrolled)
+        .height(Length::Fill)
+        .style(theme::dark_scrollable),
+        Message::SmoothWheel,
     )
-    .height(Length::Fill)
-    .style(theme::dark_scrollable)
-    .into()
 }
 
 pub(super) fn corner_btn<'a>(
