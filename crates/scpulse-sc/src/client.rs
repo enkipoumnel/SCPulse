@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 const SC_BASE_WEB: &str = "https://soundcloud.com";
+const SC_API_PUBLIC: &str = "https://api.soundcloud.com";
 const SC_API_V2: &str = "https://api-v2.soundcloud.com";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -406,7 +407,9 @@ impl SoundCloudClient {
         }
     }
 
-    /// Likes or unlikes a track on the authenticated user's SoundCloud account!
+    /// Likes or unlikes a track on the authenticated user's SoundCloud account.
+    /// Uses SoundCloud's official public API (`api.soundcloud.com/likes/tracks/{urn}`) first,
+    /// falling back to `api-v2.soundcloud.com` only if the public endpoint rejects the token.
     pub async fn set_track_like(&self, user_id: u64, track_id: u64, liked: bool) -> Result<(), ScError> {
         let token = self
             .oauth_token
@@ -414,6 +417,30 @@ impl SoundCloudClient {
             .await
             .clone()
             .ok_or(ScError::Unauthorized(401))?;
+
+        // 1) Official SoundCloud Public API (documented REST endpoint, not gated by web frontend WAF)
+        let public_url = format!("{SC_API_PUBLIC}/likes/tracks/soundcloud:tracks:{track_id}");
+        let public_req = if liked {
+            self.http.post(&public_url)
+        } else {
+            self.http.delete(&public_url)
+        }
+        .header(header::AUTHORIZATION, format!("OAuth {token}"))
+        .header(header::ACCEPT, "application/json; charset=utf-8")
+        .header(header::CONTENT_LENGTH, "0");
+
+        if let Ok(resp) = public_req.send().await {
+            let status = resp.status().as_u16();
+            if resp.status().is_success() || (!liked && status == 404) {
+                info!(
+                    "Synced track {track_id} like={liked} via official api.soundcloud.com (HTTP {status})"
+                );
+                return Ok(());
+            }
+            debug!("Official api.soundcloud.com like returned HTTP {status}; falling back to api-v2");
+        }
+
+        // 2) Fallback: api-v2 endpoint
         let cid = self.ensure_client_id().await?;
         let url = format!(
             "{SC_API_V2}/users/{user_id}/track_likes/{track_id}?client_id={cid}"
