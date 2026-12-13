@@ -782,12 +782,28 @@ impl ScPulseUi {
             ui_commands_subscription(self.ui_cmd_rx.clone()),
         ];
 
-        // VSync-locked 60–144 FPS frames ONLY while window is OPEN and (playing OR smooth-scrolling).
-        // Zero CPU & zero GPU in Game Mode (when window is closed to tray)!
-        if self.main_window.is_some()
-            && (self.snapshot.status == PlaybackStatus::Playing || self.is_smooth_scrolling)
-        {
-            subs.push(window::frames().map(Message::FrameTick));
+        // Adaptive FPS cap:
+        // - 60 FPS (16ms) during active smooth scrolling or Live Lyrics animations
+        // - 20 FPS (50ms) during normal playback with window open (progress bar + wave pulse)
+        // - 0 FPS (0% GPU/CPU) when paused or hidden to tray (Game Mode)
+        if self.main_window.is_some() {
+            let lyrics_visible = self.fullscreen_player
+                || self.active_tab == ActiveTab::Lyrics
+                || (self.show_right_panel
+                    && self.window_width >= 1120.0
+                    && self.right_panel_mode == RightPanelMode::Lyrics);
+
+            if self.is_smooth_scrolling
+                || (self.snapshot.status == PlaybackStatus::Playing && lyrics_visible)
+            {
+                subs.push(
+                    iced::time::every(std::time::Duration::from_millis(16)).map(Message::FrameTick),
+                );
+            } else if self.snapshot.status == PlaybackStatus::Playing {
+                subs.push(
+                    iced::time::every(std::time::Duration::from_millis(50)).map(Message::FrameTick),
+                );
+            }
         }
 
         Subscription::batch(subs)

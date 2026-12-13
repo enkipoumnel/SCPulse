@@ -91,7 +91,13 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
         start_minimized,
     };
 
-    // Run native zero-VRAM iced::daemon on main thread (blocks until Quit SCPulse)
+    // Pin wgpu to native Windows DX12 so it never maps 92 MB Vulkan + 69 MB OpenGL drivers into RAM.
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        std::env::set_var("WGPU_BACKEND", "dx12");
+    }
+
+    // Run native iced::daemon on main thread (blocks until Quit SCPulse)
     let gui_res = scpulse_ui::run_gui(launch_args);
     core.send(PlayerCommand::Shutdown);
     if let Err(err) = gui_res {

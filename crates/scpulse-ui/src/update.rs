@@ -1,11 +1,45 @@
 use crate::*;
 
+#[cfg(windows)]
+fn trim_process_working_set() {
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(h_process: isize, min_size: usize, max_size: usize) -> i32;
+    }
+    // SAFETY: Passing `usize::MAX` (`(SIZE_T)-1`) to both min and max tells Windows to trim
+    // unused pages from the current process's working set safely without lowering hard limits.
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_process_working_set() {}
+
 impl ScPulseUi {
+    fn release_memory_for_game_mode(&mut self) {
+        // Artwork bytes remain safely cached on SSD (`artwork_cache` dir) and reload in <20ms on reopen.
+        self.artwork_cache.clear();
+        self.artwork_requested.clear();
+        self.current_hd_artwork = None;
+        self.artist_avatar_cache.clear();
+        self.artist_avatar_requested.clear();
+        self.waveform_cache.clear();
+        self.waveform_requested.clear();
+        self.is_smooth_scrolling = false;
+        self.last_frame = None;
+        trim_process_working_set();
+    }
+
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowOpened(id) => {
                 self.main_window = Some(id);
-                self.prefetch_visible_media()
+                let mut tasks = vec![self.prefetch_visible_media()];
+                if let Some(cur) = self.snapshot.current_track.clone() {
+                    tasks.push(self.fetch_hd_artwork_for_track(&cur));
+                }
+                Task::batch(tasks)
             }
             Message::WindowResized(size) => {
                 self.window_width = size.width;
@@ -44,7 +78,8 @@ impl ScPulseUi {
                 {
                     if self.config.game_mode_destroy_ui_on_close {
                         self.main_window = None;
-                        info!("Entered Game Mode (UI window destroyed; click Tray icon to reopen)");
+                        self.release_memory_for_game_mode();
+                        info!("Entered Game Mode (UI window destroyed & RAM trimmed; click Tray icon to reopen)");
                         window::close(id)
                     } else {
                         let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
@@ -62,7 +97,8 @@ impl ScPulseUi {
                 #[cfg(windows)]
                 {
                     if let Some(id) = self.main_window.take() {
-                        info!("Entered Game Mode (UI window destroyed; 0% GPU)");
+                        self.release_memory_for_game_mode();
+                        info!("Entered Game Mode (UI window destroyed & RAM trimmed; 0% GPU)");
                         window::close(id)
                     } else {
                         Task::none()
