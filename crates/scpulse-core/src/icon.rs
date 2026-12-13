@@ -48,7 +48,7 @@ pub fn icon_rgba_sized(size: usize) -> Vec<u8> {
             let ny = px_y / s;
 
             // Diagonal deep-violet to glowing-purple gradient (#1C1036 -> #6E3CE6 -> #B589FF)
-            let t = ((nx * 0.55 + (1.0 - ny) * 0.45)).clamp(0.0, 1.0);
+            let t = (nx * 0.55 + (1.0 - ny) * 0.45).clamp(0.0, 1.0);
             let mut r = 28.0 + t * (132.0 - 28.0);
             let mut g = 16.0 + t * (74.0 - 16.0);
             let mut b = 56.0 + t * (238.0 - 56.0);
