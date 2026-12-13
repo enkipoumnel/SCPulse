@@ -269,6 +269,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
             }),
         )
         .id(crate::main_scroll_id())
+        .direction(theme::slim_v_direction())
         .on_scroll(Message::MainScrolled)
         .height(Length::Fill)
         .style(theme::dark_scrollable),

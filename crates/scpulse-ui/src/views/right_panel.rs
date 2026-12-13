@@ -263,6 +263,7 @@ pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
     }
 
     scrollable(list)
+        .direction(theme::slim_v_direction())
         .height(Length::Fill)
         .style(theme::dark_scrollable)
         .into()
@@ -383,6 +384,7 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
 
             scrollable(col)
                 .id(crate::lyrics_scroll_id())
+                .direction(theme::slim_v_direction())
                 .height(Length::Fill)
                 .style(theme::dark_scrollable)
                 .into()

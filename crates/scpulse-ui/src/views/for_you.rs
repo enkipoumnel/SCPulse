@@ -304,6 +304,7 @@ pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
     widgets::smooth_scroll_area(
         scrollable(content)
             .id(crate::main_scroll_id())
+            .direction(theme::slim_v_direction())
             .on_scroll(Message::MainScrolled)
             .height(Length::Fill)
             .style(theme::dark_scrollable),

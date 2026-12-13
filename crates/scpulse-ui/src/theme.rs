@@ -726,6 +726,16 @@ pub fn accent_toggler(_theme: &Theme, status: toggler::Status) -> toggler::Style
     }
 }
 
+pub fn slim_v_direction() -> scrollable::Direction {
+    scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(5)
+            .scroller_width(5)
+            .margin(2)
+            .spacing(6),
+    )
+}
+
 pub fn dark_scrollable(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let scroller_color = match status {
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => ACCENT,

@@ -134,6 +134,7 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
     }
 
     let nav_scroll = scrollable(nav)
+        .direction(theme::slim_v_direction())
         .height(Length::Fill)
         .style(theme::dark_scrollable);
 
