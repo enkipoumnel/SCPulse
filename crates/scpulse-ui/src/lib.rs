@@ -423,55 +423,116 @@ impl ScPulseUi {
     }
 
     fn prefetch_visible_media(&mut self) -> Task<Message> {
-        let mut visible: Vec<Track> = Vec::with_capacity(20);
+        let mut visible: Vec<Track> = Vec::with_capacity(40);
+        let mut seen: HashSet<u64> = HashSet::with_capacity(48);
+        let mut push_unique = |t: Track| {
+            if seen.insert(t.id) {
+                visible.push(t);
+            }
+        };
+
         if let Some(cur) = self.snapshot.current_track.clone() {
-            visible.push(cur);
+            push_unique(cur);
         }
+        let page_size = views::PAGE_SIZE;
         match self.active_tab {
             ActiveTab::Home => {
-                visible.extend(self.home_featured_tracks());
-                visible.extend(self.home_feed_tracks().iter().take(5).cloned());
-                visible.extend(self.home_release_tracks().iter().take(5).cloned());
+                for t in self.home_featured_tracks() {
+                    push_unique(t);
+                }
+                for t in self.home_feed_tracks().iter().take(6).cloned() {
+                    push_unique(t);
+                }
+                for t in self.home_release_tracks().iter().take(10).cloned() {
+                    push_unique(t);
+                }
             }
             ActiveTab::Likes => {
-                let start = self.list_page * views::PAGE_SIZE;
-                visible.extend(self.liked_tracks.iter().skip(start).take(16).cloned());
+                let start = self.list_page * page_size;
+                let filter_trimmed = self.likes_filter.trim();
+                if filter_trimmed.is_empty() {
+                    for t in self.liked_tracks.iter().skip(start).take(page_size).cloned() {
+                        push_unique(t);
+                    }
+                } else {
+                    let q = filter_trimmed.to_ascii_lowercase();
+                    for t in self
+                        .liked_tracks
+                        .iter()
+                        .filter(|t| {
+                            t.title.to_ascii_lowercase().contains(&q)
+                                || t.artist.to_ascii_lowercase().contains(&q)
+                        })
+                        .skip(start)
+                        .take(page_size)
+                        .cloned()
+                    {
+                        push_unique(t);
+                    }
+                }
             }
             ActiveTab::Stream => {
-                let start = self.list_page * views::PAGE_SIZE;
-                visible.extend(self.stream_feed.iter().skip(start).take(16).cloned());
+                let start = self.list_page * page_size;
+                for t in self.stream_feed.iter().skip(start).take(page_size).cloned() {
+                    push_unique(t);
+                }
             }
             ActiveTab::Search => {
-                let start = self.list_page * views::PAGE_SIZE;
-                visible.extend(self.search_results.iter().skip(start).take(16).cloned());
+                let start = self.list_page * page_size;
+                for t in self.search_results.iter().skip(start).take(page_size).cloned() {
+                    push_unique(t);
+                }
             }
             ActiveTab::History => {
-                let start = self.list_page * views::PAGE_SIZE;
-                visible.extend(self.history_tracks.iter().skip(start).take(16).cloned());
+                let start = self.list_page * page_size;
+                for t in self.history_tracks.iter().skip(start).take(page_size).cloned() {
+                    push_unique(t);
+                }
+            }
+            ActiveTab::Playlists => {
+                for pl in &self.playlists {
+                    if let Some(first) = pl.tracks.first() {
+                        push_unique(first.clone());
+                    }
+                }
             }
             ActiveTab::PlaylistDetail(idx) => {
                 if let Some(pl) = self.playlists.get(idx) {
-                    let start = self.list_page * views::PAGE_SIZE;
-                    visible.extend(pl.tracks.iter().skip(start).take(16).cloned());
+                    let start = self.list_page * page_size;
+                    for t in pl.tracks.iter().skip(start).take(page_size).cloned() {
+                        push_unique(t);
+                    }
+                }
+            }
+            ActiveTab::Queue => {
+                for t in self.active_queue.iter().take(page_size).cloned() {
+                    push_unique(t);
                 }
             }
             ActiveTab::Artist => {
                 if let Some(profile) = &self.artist_profile {
-                    visible.extend(profile.popular_tracks.iter().take(15).cloned());
-                    visible.extend(profile.latest_tracks.iter().take(15).cloned());
+                    for t in profile.popular_tracks.iter().take(25).cloned() {
+                        push_unique(t);
+                    }
+                    for t in profile.latest_tracks.iter().take(20).cloned() {
+                        push_unique(t);
+                    }
                 }
             }
             _ => {}
         }
-        // Also prefetch first 6 upcoming queue items for the right panel
+        // Also prefetch first 8 upcoming queue items for the right panel
         if !self.active_queue.is_empty() {
             let start = self
                 .snapshot
                 .queue_index
                 .min(self.active_queue.len().saturating_sub(1));
-            visible.extend(self.active_queue[start..].iter().take(6).cloned());
+            for t in self.active_queue[start..].iter().take(8).cloned() {
+                push_unique(t);
+            }
         }
-        self.prefetch_tracks(&visible, 24)
+        let max_count = visible.len().min(64);
+        self.prefetch_tracks(&visible, max_count)
     }
 
     pub(crate) fn hd_artwork_for(&self, track_id: u64) -> Option<&image::Handle> {

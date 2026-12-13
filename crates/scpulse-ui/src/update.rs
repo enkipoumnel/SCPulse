@@ -287,12 +287,12 @@ impl ScPulseUi {
             Message::LikesFilterChanged(f) => {
                 self.likes_filter = f;
                 self.list_page = 0;
-                Task::none()
+                self.prefetch_visible_media()
             }
             Message::ClearLikesFilter => {
                 self.likes_filter.clear();
                 self.list_page = 0;
-                Task::none()
+                self.prefetch_visible_media()
             }
             Message::SetPage(p) => {
                 self.list_page = p;
@@ -852,7 +852,7 @@ impl ScPulseUi {
             CoreEvent::PlaylistsUpdated(pls) => {
                 self.playlists = pls;
                 self.is_syncing = false;
-                Task::none()
+                self.prefetch_visible_media()
             }
             CoreEvent::StreamFeedUpdated(feed) => {
                 self.stream_feed = feed;
@@ -930,7 +930,7 @@ impl ScPulseUi {
             }
             CoreEvent::QueueUpdated(tracks) => {
                 self.active_queue = tracks;
-                Task::none()
+                self.prefetch_visible_media()
             }
             CoreEvent::AudioCacheSizeUpdated(bytes) => {
                 self.cache_size_bytes = bytes;

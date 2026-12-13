@@ -55,6 +55,11 @@ fn artwork_cache_dir() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
+fn artwork_download_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(8))
+}
+
 /// Loads artwork bytes from local disk cache first, or downloads from SoundCloud CDN with retry
 /// and persists to disk so covers never disappear on transient DPI/network hiccups (max 4 MiB).
 pub async fn fetch_artwork_bytes(
@@ -72,7 +77,8 @@ pub async fn fetch_artwork_bytes(
         }
     }
 
-    for attempt in 0..2 {
+    let _permit = artwork_download_semaphore().acquire().await.ok()?;
+    for attempt in 0..3 {
         if let Ok(resp) = client.get(&url).send().await {
             if resp.status().is_success() {
                 if let Ok(bytes) = resp.bytes().await {
@@ -85,8 +91,8 @@ pub async fn fetch_artwork_bytes(
                 }
             }
         }
-        if attempt == 0 {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
         }
     }
     None
