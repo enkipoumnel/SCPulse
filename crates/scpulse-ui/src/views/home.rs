@@ -49,9 +49,9 @@ pub(super) fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
     let art_handle = display_track.and_then(|t| app.artwork_cache.get(&t.id));
 
     let badge = if is_wave_playing {
-        "● В эфире • Моя волна"
+        "• В эфире • Моя волна"
     } else {
-        "✦ Моя волна • по вашим лайкам"
+        "• Моя волна • по вашим лайкам"
     };
 
     let subtitle = if is_wave_active {

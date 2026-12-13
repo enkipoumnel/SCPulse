@@ -573,6 +573,16 @@ impl ScPulseUi {
                 return Task::batch([avatar_task, tracks_task]);
             }
             ActiveTab::ForYou => {
+                // Prefetch covers for the 3 special cards (Wave, Forgotten Hits, Daily Mix)
+                if let Some(t) = self.wave_tracks.first().or_else(|| self.liked_tracks.first()) {
+                    push_unique(t.clone());
+                }
+                if let Some(t) = self.liked_tracks.last() {
+                    push_unique(t.clone());
+                }
+                if let Some(t) = self.liked_tracks.get(self.liked_tracks.len() / 3) {
+                    push_unique(t.clone());
+                }
                 // Prefetch sample track covers for the auto-discovered Top Artists row
                 let mut artist_counts: HashMap<String, (usize, Track)> = HashMap::new();
                 for t in self.liked_tracks.iter().chain(self.history_tracks.iter()) {

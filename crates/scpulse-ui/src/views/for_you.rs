@@ -173,23 +173,42 @@ pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    // Quick personal specials: Моя волна + Забытые хиты + Любимый микс
+    // Quick personal specials: Моя волна + Забытые хиты + Микс дня
+    let wave_sample = app
+        .wave_tracks
+        .first()
+        .or_else(|| app.liked_tracks.first());
+    let forgotten_sample = app.liked_tracks.last();
+    let mix_sample = app
+        .liked_tracks
+        .get(app.liked_tracks.len() / 3)
+        .or_else(|| app.liked_tracks.first());
+
     let specials = row![
         special_action_card(
-            "✦ Моя волна",
+            app,
+            IconKind::Stream,
+            "Моя волна",
             "Бесконечный поток по твоим лайкам",
+            wave_sample,
             0,
             Message::StartMyWave(false),
         ),
         special_action_card(
-            "⏳ Забытые хиты",
+            app,
+            IconKind::History,
+            "Забытые хиты",
             "Старые треки из твоего Избранного",
+            forgotten_sample,
             2,
             Message::PlayForgottenLikes,
         ),
         special_action_card(
-            "🎲 Микс дня",
+            app,
+            IconKind::Shuffle,
+            "Микс дня",
             "Случайная подборка из твоих лайков",
+            mix_sample,
             1,
             Message::PlayMixCard(0),
         ),
@@ -313,11 +332,22 @@ pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
 }
 
 fn special_action_card<'a>(
+    app: &'a ScPulseUi,
+    icon_kind: IconKind,
     title: &'a str,
     subtitle: &'a str,
+    sample_track: Option<&'a scpulse_core::Track>,
     palette: u8,
     msg: Message,
 ) -> Element<'a, Message> {
+    let thumb = widgets::track_cover(
+        sample_track.map(|t| t.id).unwrap_or((palette as u64 + 1) * 29),
+        sample_track.and_then(|t| app.artwork_cache.get(&t.id)),
+        Length::Fixed(52.0),
+        Length::Fixed(52.0),
+        10.0,
+    );
+
     let play_badge = container(widgets::icon(IconKind::Play, 12.0, theme::TEXT_PRIMARY))
         .width(Length::Fixed(32.0))
         .height(Length::Fixed(32.0))
@@ -333,23 +363,28 @@ fn special_action_card<'a>(
             ..Default::default()
         });
 
-    let body = column![
+    let title_row = row![
+        widgets::icon(icon_kind, 14.0, theme::ACCENT_BRIGHT),
         text(title)
             .size(15)
             .font(BOLD_FONT)
             .color(theme::TEXT_PRIMARY),
-        vertical_space(),
-        row![
-            text(subtitle)
-                .size(11)
-                .color(theme::TEXT_SECONDARY)
-                .width(Length::Fill),
-            play_badge,
-        ]
-        .spacing(8)
-        .align_y(Alignment::End),
     ]
     .spacing(6)
+    .align_y(Alignment::Center);
+
+    let body = row![
+        thumb,
+        column![
+            title_row,
+            text(subtitle).size(11).color(theme::TEXT_SECONDARY),
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+        play_badge,
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
     .padding(14)
     .width(Length::Fill)
     .height(Length::Fill);
@@ -357,7 +392,7 @@ fn special_action_card<'a>(
     button(body)
         .on_press(msg)
         .width(Length::FillPortion(1))
-        .height(Length::Fixed(96.0))
+        .height(Length::Fixed(86.0))
         .padding(0)
         .style(theme::mix_card_button(palette))
         .into()
