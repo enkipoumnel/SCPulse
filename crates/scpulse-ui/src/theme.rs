@@ -1,5 +1,6 @@
+use iced::gradient::{self, Gradient};
 use iced::widget::{button, container, scrollable, slider, text_input, toggler};
-use iced::{Background, Border, Color, Shadow, Theme, Vector};
+use iced::{Background, Border, Color, Radians, Theme};
 
 // ── Core Dark-Lavender Palette (Reference Aesthetic) ─────────────────────────
 pub const BG_CANVAS: Color = Color::from_rgb(10.0 / 255.0, 8.0 / 255.0, 16.0 / 255.0);
@@ -24,15 +25,15 @@ pub const TEXT_MUTED: Color = Color::from_rgb(136.0 / 255.0, 126.0 / 255.0, 160.
 pub const TEXT_DIM: Color = Color::from_rgb(93.0 / 255.0, 84.0 / 255.0, 115.0 / 255.0);
 pub const TEXT_ON_ACCENT: Color = Color::from_rgb(19.0 / 255.0, 14.0 / 255.0, 31.0 / 255.0);
 
-pub const BORDER_SUBTLE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.065);
-pub const BORDER_CARD: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.12);
-pub const BORDER_ACCENT: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.45);
+pub const BORDER_SUBTLE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.075);
+pub const BORDER_CARD: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.18);
+pub const BORDER_ACCENT: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.50);
 
 pub const STATUS_GREEN: Color = Color::from_rgb(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0);
 pub const STATUS_GREEN_BG: Color = Color::from_rgba(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0, 0.14);
 pub const STATUS_AMBER: Color = Color::from_rgb(251.0 / 255.0, 191.0 / 255.0, 36.0 / 255.0);
 
-// ── Container Styles ─────────────────────────────────────────────────────────
+// ── Container Styles (Zero Shadow for tiny-skia correctness) ─────────────────
 
 pub fn app_root(_theme: &Theme) -> container::Style {
     container::Style {
@@ -95,20 +96,130 @@ pub fn card_box(_theme: &Theme) -> container::Style {
     }
 }
 
-pub fn hero_card_box(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(BG_SURFACE)),
-        border: Border {
-            color: BORDER_CARD,
-            width: 1.0,
-            radius: 16.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 20.0,
-        },
-        ..Default::default()
+/// Lush multi-stop linear gradient for the Hero Banner (native tiny-skia clipped gradient).
+pub fn hero_gradient_box(seed: u64) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let (c1, c2, c3) = match seed % 4 {
+            0 => (
+                Color::from_rgb(20.0 / 255.0, 14.0 / 255.0, 34.0 / 255.0),
+                Color::from_rgb(46.0 / 255.0, 26.0 / 255.0, 74.0 / 255.0),
+                Color::from_rgb(112.0 / 255.0, 68.0 / 255.0, 168.0 / 255.0),
+            ),
+            1 => (
+                Color::from_rgb(18.0 / 255.0, 16.0 / 255.0, 36.0 / 255.0),
+                Color::from_rgb(40.0 / 255.0, 30.0 / 255.0, 82.0 / 255.0),
+                Color::from_rgb(96.0 / 255.0, 66.0 / 255.0, 158.0 / 255.0),
+            ),
+            2 => (
+                Color::from_rgb(24.0 / 255.0, 14.0 / 255.0, 32.0 / 255.0),
+                Color::from_rgb(60.0 / 255.0, 28.0 / 255.0, 74.0 / 255.0),
+                Color::from_rgb(132.0 / 255.0, 74.0 / 255.0, 148.0 / 255.0),
+            ),
+            _ => (
+                Color::from_rgb(16.0 / 255.0, 18.0 / 255.0, 34.0 / 255.0),
+                Color::from_rgb(36.0 / 255.0, 32.0 / 255.0, 76.0 / 255.0),
+                Color::from_rgb(104.0 / 255.0, 72.0 / 255.0, 162.0 / 255.0),
+            ),
+        };
+        let grad = gradient::Linear::new(Radians(2.05))
+            .add_stop(0.0, c1)
+            .add_stop(0.55, c2)
+            .add_stop(1.0, c3);
+        container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(grad))),
+            border: Border {
+                color: BORDER_CARD,
+                width: 1.0,
+                radius: 16.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Atmospheric gradient button for the 4 "Для вас" Mix Cards.
+pub fn mix_card_button(idx: u8) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (c1, c2) = match idx % 4 {
+            0 => (
+                Color::from_rgb(32.0 / 255.0, 22.0 / 255.0, 56.0 / 255.0),
+                Color::from_rgb(92.0 / 255.0, 56.0 / 255.0, 142.0 / 255.0),
+            ),
+            1 => (
+                Color::from_rgb(42.0 / 255.0, 22.0 / 255.0, 48.0 / 255.0),
+                Color::from_rgb(126.0 / 255.0, 66.0 / 255.0, 96.0 / 255.0),
+            ),
+            2 => (
+                Color::from_rgb(20.0 / 255.0, 28.0 / 255.0, 46.0 / 255.0),
+                Color::from_rgb(56.0 / 255.0, 72.0 / 255.0, 114.0 / 255.0),
+            ),
+            _ => (
+                Color::from_rgb(30.0 / 255.0, 20.0 / 255.0, 50.0 / 255.0),
+                Color::from_rgb(78.0 / 255.0, 48.0 / 255.0, 128.0 / 255.0),
+            ),
+        };
+        let grad = gradient::Linear::new(Radians(2.4))
+            .add_stop(0.0, c1)
+            .add_stop(1.0, c2);
+        let border_color = match status {
+            button::Status::Hovered => BORDER_ACCENT,
+            _ => BORDER_CARD,
+        };
+        button::Style {
+            background: Some(Background::Gradient(Gradient::Linear(grad))),
+            text_color: TEXT_PRIMARY,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Deterministic rich gradient cover art square for tracks & playlists.
+pub fn track_cover_box(seed: u64, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let palettes: [(Color, Color); 6] = [
+            (
+                Color::from_rgb(48.0 / 255.0, 28.0 / 255.0, 82.0 / 255.0),
+                Color::from_rgb(142.0 / 255.0, 92.0 / 255.0, 214.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(28.0 / 255.0, 38.0 / 255.0, 76.0 / 255.0),
+                Color::from_rgb(94.0 / 255.0, 118.0 / 255.0, 206.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(66.0 / 255.0, 26.0 / 255.0, 62.0 / 255.0),
+                Color::from_rgb(176.0 / 255.0, 88.0 / 255.0, 146.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(36.0 / 255.0, 30.0 / 255.0, 64.0 / 255.0),
+                Color::from_rgb(122.0 / 255.0, 102.0 / 255.0, 186.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(44.0 / 255.0, 24.0 / 255.0, 72.0 / 255.0),
+                Color::from_rgb(98.0 / 255.0, 134.0 / 255.0, 202.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(54.0 / 255.0, 28.0 / 255.0, 56.0 / 255.0),
+                Color::from_rgb(168.0 / 255.0, 102.0 / 255.0, 118.0 / 255.0),
+            ),
+        ];
+        let (c1, c2) = palettes[(seed as usize) % palettes.len()];
+        let grad = gradient::Linear::new(Radians(2.35))
+            .add_stop(0.0, c1)
+            .add_stop(1.0, c2);
+        container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(grad))),
+            border: Border {
+                color: BORDER_CARD,
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..Default::default()
+        }
     }
 }
 
@@ -119,11 +230,6 @@ pub fn player_bar_box(_theme: &Theme) -> container::Style {
             color: BORDER_CARD,
             width: 1.0,
             radius: 16.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
         },
         ..Default::default()
     }
@@ -146,7 +252,7 @@ pub fn status_pill_connected(_theme: &Theme) -> container::Style {
         background: Some(Background::Color(STATUS_GREEN_BG)),
         text_color: Some(STATUS_GREEN),
         border: Border {
-            color: Color::from_rgba(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0, 0.25),
+            color: Color::from_rgba(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0, 0.28),
             width: 1.0,
             radius: 10.0.into(),
         },
@@ -199,26 +305,8 @@ pub fn search_shell(_theme: &Theme) -> container::Style {
     }
 }
 
-pub fn mix_card_overlay(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgba(
-            12.0 / 255.0,
-            9.0 / 255.0,
-            20.0 / 255.0,
-            0.52,
-        ))),
-        border: Border {
-            color: BORDER_SUBTLE,
-            width: 1.0,
-            radius: 14.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
 // ── Button Styles ────────────────────────────────────────────────────────────
 
-/// Soft lilac-white pill CTA button (matches "▶ Слушать" in the hero banner).
 pub fn hero_cta_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => Color::WHITE,
@@ -236,7 +324,6 @@ pub fn hero_cta_button(_theme: &Theme, status: button::Status) -> button::Style 
     }
 }
 
-/// Primary lavender accent button (Play All, Save, active pills).
 pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => ACCENT_HOVER,
@@ -254,7 +341,6 @@ pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Circular lavender Play/Pause button (matches bottom player bar & Now Playing card).
 pub fn play_circle_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => ACCENT_BRIGHT,
@@ -272,7 +358,6 @@ pub fn play_circle_button(_theme: &Theme, status: button::Status) -> button::Sty
     }
 }
 
-/// Small translucent circular play button (matches track rows & "Для вас" cards).
 pub fn mini_play_circle(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if active {
@@ -284,7 +369,7 @@ pub fn mini_play_circle(active: bool) -> impl Fn(&Theme, button::Status) -> butt
             match status {
                 button::Status::Hovered => ACCENT_GLOW_BG,
                 button::Status::Pressed => ACCENT_PILL_BG,
-                _ => Color::from_rgba(1.0, 1.0, 1.0, 0.11),
+                _ => Color::from_rgba(1.0, 1.0, 1.0, 0.12),
             }
         };
         button::Style {
@@ -294,7 +379,7 @@ pub fn mini_play_circle(active: bool) -> impl Fn(&Theme, button::Status) -> butt
                 color: if active {
                     Color::TRANSPARENT
                 } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
                 },
                 width: if active { 0.0 } else { 1.0 },
                 radius: 999.0.into(),
@@ -304,7 +389,6 @@ pub fn mini_play_circle(active: bool) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
-/// Subtle elevated dark surface button.
 pub fn subtle_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => BG_SURFACE_ACTIVE,
@@ -326,7 +410,6 @@ pub fn subtle_button(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Pill-shaped subtle button (matches "+ Добавить источник", account pill, etc.).
 pub fn pill_subtle_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => BG_SURFACE_ACTIVE,
@@ -348,19 +431,16 @@ pub fn pill_subtle_button(_theme: &Theme, status: button::Status) -> button::Sty
     }
 }
 
-/// Sidebar navigation pill button.
 pub fn nav_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if active {
             BG_SURFACE_ACTIVE
         } else if matches!(status, button::Status::Hovered) {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.045)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.05)
         } else {
             Color::TRANSPARENT
         };
-        let text_color = if active {
-            TEXT_PRIMARY
-        } else if matches!(status, button::Status::Hovered) {
+        let text_color = if active || matches!(status, button::Status::Hovered) {
             TEXT_PRIMARY
         } else {
             TEXT_SECONDARY
@@ -382,13 +462,12 @@ pub fn nav_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// Track row container button (sleek dark row with subtle lavender highlight when playing).
 pub fn track_row_button(is_playing: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if is_playing {
-            Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.10)
+            Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.12)
         } else if matches!(status, button::Status::Hovered) {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.04)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.045)
         } else {
             Color::TRANSPARENT
         };
@@ -409,7 +488,6 @@ pub fn track_row_button(is_playing: bool) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
-/// Queue row button (right panel).
 pub fn queue_row_button(is_playing: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if is_playing {
@@ -436,17 +514,16 @@ pub fn queue_row_button(is_playing: bool) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
-/// Transparent icon button with hover halo.
 pub fn ghost_icon_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = match status {
-            button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-            button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+            button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.09),
+            button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.14),
             _ => Color::TRANSPARENT,
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active { ACCENT } else { TEXT_MUTED },
+            text_color: if active { ACCENT_BRIGHT } else { TEXT_SECONDARY },
             border: Border {
                 radius: 999.0.into(),
                 ..Default::default()
@@ -456,7 +533,6 @@ pub fn ghost_icon_button(active: bool) -> impl Fn(&Theme, button::Status) -> but
     }
 }
 
-/// Mix / Release card button (transparent wrapper so custom canvas art shines).
 pub fn card_interactive_button(_theme: &Theme, status: button::Status) -> button::Style {
     let border_color = match status {
         button::Status::Hovered => BORDER_ACCENT,
@@ -474,15 +550,14 @@ pub fn card_interactive_button(_theme: &Theme, status: button::Status) -> button
     }
 }
 
-/// Carousel dot button.
 pub fn carousel_dot(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if active {
-            ACCENT
+            ACCENT_BRIGHT
         } else if matches!(status, button::Status::Hovered) {
             TEXT_SECONDARY
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.25)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.28)
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -542,7 +617,7 @@ pub fn accent_slider(_theme: &Theme, status: slider::Status) -> slider::Style {
         rail: slider::Rail {
             backgrounds: (
                 Background::Color(ACCENT),
-                Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12)),
+                Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14)),
             ),
             width: 4.0,
             border: Border {
@@ -588,7 +663,7 @@ pub fn accent_toggler(_theme: &Theme, status: toggler::Status) -> toggler::Style
 pub fn dark_scrollable(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let scroller_color = match status {
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => ACCENT,
-        _ => Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.22),
+        _ => Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.24),
     };
     let rail = scrollable::Rail {
         background: Some(Background::Color(Color::TRANSPARENT)),

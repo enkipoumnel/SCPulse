@@ -1,8 +1,8 @@
 use crate::theme;
-use crate::widgets::{self, ArtStyle, IconKind};
+use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, slider, stack, text, text_input,
+    button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
     toggler, vertical_space,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -53,7 +53,7 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
 
 fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
     let brand = row![
-        widgets::icon(IconKind::BrandWave, 24.0, theme::ACCENT),
+        widgets::brand_logo(),
         text("SCPulse").size(19).color(theme::TEXT_PRIMARY),
     ]
     .spacing(10)
@@ -169,7 +169,6 @@ fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
         .height(Length::Fill)
         .style(theme::dark_scrollable);
 
-    // Bottom Sources / SoundCloud Account Card
     let (status_color, status_text, action_label, action_msg) = match &app.username {
         Some(user) => (
             theme::STATUS_GREEN,
@@ -262,7 +261,7 @@ fn nav_item<'a>(
     };
 
     let mut content = row![
-        widgets::icon(icon_kind, 16.0, icon_color),
+        widgets::icon(icon_kind, 15.0, icon_color),
         text(label).size(13),
         horizontal_space(),
     ]
@@ -284,7 +283,7 @@ fn nav_item<'a>(
     button(content)
         .on_press(msg)
         .width(Length::Fill)
-        .padding([8, 10])
+        .padding([7, 10])
         .style(theme::nav_button(active))
         .into()
 }
@@ -317,9 +316,9 @@ fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         }
 
         banner_row = banner_row.push(
-            button(widgets::icon(IconKind::Close, 13.0, theme::TEXT_SECONDARY))
+            button(widgets::icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY))
                 .on_press(Message::DismissBanner)
-                .padding(5)
+                .padding(4)
                 .style(theme::ghost_icon_button(false)),
         );
 
@@ -402,7 +401,7 @@ fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
 
     let queue_toggle = button(widgets::icon(
         IconKind::Queue,
-        15.0,
+        14.0,
         if app.show_right_panel {
             theme::ACCENT_BRIGHT
         } else {
@@ -410,24 +409,24 @@ fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
         },
     ))
     .on_press(Message::ToggleRightPanel)
-    .padding(8)
+    .padding(6)
     .style(theme::ghost_icon_button(app.show_right_panel));
 
-    let fullscreen_btn = button(widgets::icon(IconKind::Expand, 15.0, theme::TEXT_MUTED))
+    let fullscreen_btn = button(widgets::icon(IconKind::Expand, 14.0, theme::TEXT_MUTED))
         .on_press(Message::ToggleFullscreenPlayer)
-        .padding(8)
+        .padding(6)
         .style(theme::ghost_icon_button(false));
 
     let game_mode_btn = button(
         row![
-            widgets::icon(IconKind::GameMode, 15.0, theme::TEXT_SECONDARY),
+            widgets::icon(IconKind::GameMode, 13.0, theme::TEXT_SECONDARY),
             text("Game Mode").size(12),
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Alignment::Center),
     )
     .on_press(Message::EnterGameMode)
-    .padding([7, 12])
+    .padding([6, 12])
     .style(theme::pill_subtle_button);
 
     let account_btn: Element<'_, Message> = if let Some(user) = &app.username {
@@ -499,7 +498,7 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
             "SCPulse • Zero-VRAM Audio",
             "Откройте свою музыку".to_string(),
             "Войдите в SoundCloud или найдите трек через поиск сверху".to_string(),
-            42,
+            0,
             false,
         )
     };
@@ -521,14 +520,14 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
     let cta_row = row![
         button(
             row![
-                widgets::icon(IconKind::Play, 13.0, theme::TEXT_ON_ACCENT),
+                widgets::icon(IconKind::Play, 12.0, theme::TEXT_ON_ACCENT),
                 text("Слушать").size(13),
             ]
-            .spacing(7)
+            .spacing(6)
             .align_y(Alignment::Center),
         )
         .on_press(Message::PlayHero)
-        .padding([9, 20])
+        .padding([8, 18])
         .style(theme::hero_cta_button),
         button(widgets::icon(
             if is_liked {
@@ -536,7 +535,7 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
             } else {
                 IconKind::Heart
             },
-            15.0,
+            14.0,
             if is_liked {
                 theme::ACCENT_BRIGHT
             } else {
@@ -544,42 +543,48 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
             },
         ))
         .on_press(Message::ToggleLikeCurrent)
-        .padding(9)
+        .padding(8)
         .style(theme::pill_subtle_button),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let overlay = column![
+    let left_col = column![
         text(badge).size(12).color(theme::ACCENT_BRIGHT),
         text(title).size(26).color(theme::TEXT_PRIMARY),
-        text(subtitle).size(14).color(theme::TEXT_MUTED),
+        text(subtitle).size(13).color(theme::TEXT_SECONDARY),
         vertical_space(),
         row![cta_row, horizontal_space(), dots].align_y(Alignment::End),
     ]
-    .spacing(5)
-    .padding(22)
+    .spacing(6)
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let bg = widgets::artwork_backdrop(
-        ArtStyle::HeroFluid(seed),
-        Length::Fill,
-        Length::Fill,
+    let hero_art = widgets::track_cover(
+        seed,
+        Length::Fixed(132.0),
+        Length::Fixed(132.0),
         16.0,
     );
 
-    container(stack![bg, overlay])
+    let content = row![left_col, hero_art]
+        .spacing(20)
+        .align_y(Alignment::Center)
+        .padding(22)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    container(content)
         .width(Length::Fill)
         .height(Length::Fixed(186.0))
-        .style(theme::hero_card_box)
+        .style(theme::hero_gradient_box(seed))
         .into()
 }
 
 fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
     let header = row![
         text("Для вас").size(17).color(theme::TEXT_PRIMARY),
-        widgets::icon(IconKind::ChevronRight, 15.0, theme::TEXT_MUTED),
+        widgets::icon(IconKind::ChevronRight, 14.0, theme::TEXT_MUTED),
         horizontal_space(),
     ]
     .spacing(4)
@@ -626,14 +631,7 @@ fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
 
     let mut card_row = row![].spacing(12).width(Length::Fill);
     for (idx, title, subtitle) in cards {
-        let bg = widgets::artwork_backdrop(
-            ArtStyle::MixCard(idx),
-            Length::Fill,
-            Length::Fill,
-            14.0,
-        );
-
-        let play_badge = container(widgets::icon(IconKind::Play, 12.0, theme::TEXT_PRIMARY))
+        let play_badge = container(widgets::icon(IconKind::Play, 11.0, theme::TEXT_PRIMARY))
             .width(Length::Fixed(30.0))
             .height(Length::Fixed(30.0))
             .align_x(Alignment::Center)
@@ -643,43 +641,38 @@ fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
                     1.0, 1.0, 1.0, 0.16,
                 ))),
                 border: iced::Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
                     width: 1.0,
                     radius: 999.0.into(),
                 },
                 ..Default::default()
             });
 
-        let fg = container(
-            column![
-                vertical_space(),
-                row![
-                    column![
-                        text(title).size(14).color(theme::TEXT_PRIMARY),
-                        text(subtitle).size(11).color(theme::TEXT_SECONDARY),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    play_badge,
+        let fg = column![
+            vertical_space(),
+            row![
+                column![
+                    text(title).size(14).color(theme::TEXT_PRIMARY),
+                    text(subtitle).size(11).color(theme::TEXT_SECONDARY),
                 ]
-                .spacing(8)
-                .align_y(Alignment::End),
+                .spacing(2)
+                .width(Length::Fill),
+                play_badge,
             ]
-            .padding(12)
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
+            .spacing(8)
+            .align_y(Alignment::End),
+        ]
+        .padding(12)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::mix_card_overlay);
+        .height(Length::Fill);
 
         card_row = card_row.push(
-            button(stack![bg, fg])
+            button(fg)
                 .on_press(Message::PlayMixCard(idx))
                 .width(Length::FillPortion(1))
-                .height(Length::Fixed(108.0))
+                .height(Length::Fixed(104.0))
                 .padding(0)
-                .style(theme::card_interactive_button),
+                .style(theme::mix_card_button(idx)),
         );
     }
 
@@ -755,7 +748,7 @@ fn build_releases_section(app: &ScPulseUi) -> Element<'_, Message> {
         horizontal_space(),
         button(widgets::icon(
             IconKind::ChevronRight,
-            15.0,
+            14.0,
             theme::TEXT_MUTED
         ))
         .on_press(Message::SelectTab(ActiveTab::Likes))
@@ -766,12 +759,7 @@ fn build_releases_section(app: &ScPulseUi) -> Element<'_, Message> {
 
     let mut tiles = row![].spacing(12).width(Length::Fill);
     for (idx, track) in releases.iter().take(5).enumerate() {
-        let art = widgets::artwork_backdrop(
-            ArtStyle::TrackCover(track.id),
-            Length::Fill,
-            Length::Fixed(104.0),
-            12.0,
-        );
+        let art = widgets::track_cover(track.id, Length::Fill, Length::Fixed(98.0), 12.0);
 
         let card_body = column![
             art,
@@ -816,26 +804,32 @@ fn build_waveform_track_row<'a>(
         0.0
     };
 
-    let cover = widgets::artwork_backdrop(
-        ArtStyle::TrackCover(track.id),
+    let cover = widgets::track_cover(
+        track.id,
         Length::Fixed(40.0),
         Length::Fixed(40.0),
         9.0,
     );
 
-    let play_btn = button(widgets::icon(
-        if is_playing_this {
-            IconKind::Pause
-        } else {
-            IconKind::Play
-        },
-        12.0,
-        if is_current {
-            theme::TEXT_ON_ACCENT
-        } else {
-            theme::TEXT_PRIMARY
-        },
-    ))
+    let play_btn = button(
+        container(widgets::icon(
+            if is_playing_this {
+                IconKind::Pause
+            } else {
+                IconKind::Play
+            },
+            11.0,
+            if is_current {
+                theme::TEXT_ON_ACCENT
+            } else {
+                theme::TEXT_PRIMARY
+            },
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
+    )
     .on_press(if is_current {
         Message::TogglePlayPause
     } else {
@@ -843,7 +837,7 @@ fn build_waveform_track_row<'a>(
     })
     .width(Length::Fixed(30.0))
     .height(Length::Fixed(30.0))
-    .padding(8)
+    .padding(0)
     .style(theme::mini_play_circle(is_current));
 
     let meta = column![
@@ -865,8 +859,8 @@ fn build_waveform_track_row<'a>(
         track.id,
         progress,
         is_current,
-        56,
-        30.0,
+        40,
+        28.0,
         is_current.then_some(track.duration_ms),
     );
 
@@ -946,7 +940,7 @@ fn build_track_list_view<'a>(
             .push(
                 button(
                     row![
-                        widgets::icon(IconKind::Play, 12.0, theme::TEXT_ON_ACCENT),
+                        widgets::icon(IconKind::Play, 11.0, theme::TEXT_ON_ACCENT),
                         text("Слушать").size(12),
                     ]
                     .spacing(6)
@@ -975,7 +969,7 @@ fn build_track_list_view<'a>(
         header_row = header_row.push(
             button(widgets::icon(IconKind::Sync, 14.0, theme::TEXT_SECONDARY))
                 .on_press(Message::SyncAccount)
-                .padding(8)
+                .padding(7)
                 .style(theme::pill_subtle_button),
         );
     }
@@ -983,14 +977,11 @@ fn build_track_list_view<'a>(
     let mut col = column![header_row].spacing(12).height(Length::Fill);
 
     if show_filter {
-        let filter_input = text_input(
-            "Фильтр по названию или артисту...",
-            &app.likes_filter,
-        )
-        .on_input(Message::LikesFilterChanged)
-        .padding([8, 12])
-        .size(13)
-        .style(theme::dark_input);
+        let filter_input = text_input("Фильтр по названию или артисту...", &app.likes_filter)
+            .on_input(Message::LikesFilterChanged)
+            .padding([8, 12])
+            .size(13)
+            .style(theme::dark_input);
         col = col.push(filter_input);
     }
 
@@ -1088,12 +1079,8 @@ fn build_playlists_view(app: &ScPulseUi) -> Element<'_, Message> {
         );
     } else {
         for (idx, pl) in app.playlists.iter().enumerate() {
-            let cover = widgets::artwork_backdrop(
-                ArtStyle::TrackCover(pl.id),
-                Length::Fixed(46.0),
-                Length::Fixed(46.0),
-                10.0,
-            );
+            let cover =
+                widgets::track_cover(pl.id, Length::Fixed(46.0), Length::Fixed(46.0), 10.0);
             let item = row![
                 cover,
                 column![
@@ -1132,7 +1119,7 @@ fn build_playlists_view(app: &ScPulseUi) -> Element<'_, Message> {
     .into()
 }
 
-// ── Right Contextual Panel (Now Playing + Очередь + Источники) ───────────────
+// ── Right Contextual Panel (Now Playing + Очередь + Статус) ──────────────────
 
 fn build_right_panel(app: &ScPulseUi) -> Element<'_, Message> {
     let now_playing_card = build_now_playing_card(app);
@@ -1177,27 +1164,14 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
     let top_row = row![
         text("Сейчас играет").size(11).color(theme::TEXT_MUTED),
         horizontal_space(),
-        button(widgets::icon(IconKind::Expand, 14.0, theme::TEXT_SECONDARY))
+        button(widgets::icon(IconKind::Expand, 13.0, theme::TEXT_SECONDARY))
             .on_press(Message::ToggleFullscreenPlayer)
-            .padding(5)
+            .padding(4)
             .style(theme::ghost_icon_button(false)),
     ]
     .align_y(Alignment::Center);
 
-    let cover = container(widgets::artwork_backdrop(
-        ArtStyle::TrackCover(seed),
-        Length::Fixed(86.0),
-        Length::Fixed(86.0),
-        14.0,
-    ))
-    .style(|_| container::Style {
-        border: iced::Border {
-            color: theme::BORDER_CARD,
-            width: 1.0,
-            radius: 14.0.into(),
-        },
-        ..Default::default()
-    });
+    let cover = widgets::track_cover(seed, Length::Fixed(86.0), Length::Fixed(86.0), 14.0);
 
     let wave_row = row![
         text(format_duration_ms(active_pos_ms))
@@ -1207,7 +1181,7 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
             seed,
             progress,
             app.snapshot.current_track.is_some(),
-            32,
+            26,
             24.0,
             (duration_ms > 0).then_some(duration_ms),
         ),
@@ -1223,47 +1197,53 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
             IconKind::Shuffle,
             13.0,
             if app.snapshot.shuffle {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleShuffle)
-        .padding(6)
+        .padding(5)
         .style(theme::ghost_icon_button(app.snapshot.shuffle)),
         button(widgets::icon(IconKind::Prev, 14.0, theme::TEXT_PRIMARY))
             .on_press(Message::Previous)
-            .padding(6)
+            .padding(5)
             .style(theme::ghost_icon_button(false)),
-        button(widgets::icon(
-            if is_playing {
-                IconKind::Pause
-            } else {
-                IconKind::Play
-            },
-            14.0,
-            theme::TEXT_ON_ACCENT,
-        ))
+        button(
+            container(widgets::icon(
+                if is_playing {
+                    IconKind::Pause
+                } else {
+                    IconKind::Play
+                },
+                14.0,
+                theme::TEXT_ON_ACCENT,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
         .on_press(Message::TogglePlayPause)
         .width(Length::Fixed(36.0))
         .height(Length::Fixed(36.0))
-        .padding(10)
+        .padding(0)
         .style(theme::play_circle_button),
         button(widgets::icon(IconKind::Next, 14.0, theme::TEXT_PRIMARY))
             .on_press(Message::Next)
-            .padding(6)
+            .padding(5)
             .style(theme::ghost_icon_button(false)),
         button(widgets::icon(
             IconKind::Repeat,
             13.0,
             if app.snapshot.repeat != RepeatMode::Off {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::CycleRepeat)
-        .padding(6)
+        .padding(5)
         .style(theme::ghost_icon_button(
             app.snapshot.repeat != RepeatMode::Off,
         )),
@@ -1305,13 +1285,13 @@ fn build_queue_card(app: &ScPulseUi) -> Element<'_, Message> {
             IconKind::Shuffle,
             13.0,
             if app.snapshot.shuffle {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleShuffle)
-        .padding(5)
+        .padding(4)
         .style(theme::ghost_icon_button(app.snapshot.shuffle)),
     ]
     .spacing(6)
@@ -1327,7 +1307,6 @@ fn build_queue_card(app: &ScPulseUi) -> Element<'_, Message> {
                 .color(theme::TEXT_MUTED),
         );
     } else {
-        // Show current + next tracks cleanly
         let start_idx = app
             .snapshot
             .queue_index
@@ -1335,12 +1314,8 @@ fn build_queue_card(app: &ScPulseUi) -> Element<'_, Message> {
         for (offset, track) in app.active_queue[start_idx..].iter().take(12).enumerate() {
             let actual_idx = start_idx + offset;
             let is_current = current_id == Some(track.id);
-            let cover = widgets::artwork_backdrop(
-                ArtStyle::TrackCover(track.id),
-                Length::Fixed(32.0),
-                Length::Fixed(32.0),
-                7.0,
-            );
+            let cover =
+                widgets::track_cover(track.id, Length::Fixed(32.0), Length::Fixed(32.0), 7.0);
 
             let row_item = row![
                 cover,
@@ -1480,7 +1455,7 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             "Ничего не играет".to_string(),
             "Выберите трек из вашей медиатеки".to_string(),
             0,
-            42,
+            0,
             false,
         ),
     };
@@ -1499,7 +1474,7 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     let top_row = row![
         button(
             row![
-                widgets::icon(IconKind::Collapse, 15.0, theme::TEXT_SECONDARY),
+                widgets::icon(IconKind::Collapse, 14.0, theme::TEXT_SECONDARY),
                 text("Свернуть").size(12),
             ]
             .spacing(6)
@@ -1515,20 +1490,7 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center);
 
-    let cover = container(widgets::artwork_backdrop(
-        ArtStyle::TrackCover(seed),
-        Length::Fixed(210.0),
-        Length::Fixed(210.0),
-        22.0,
-    ))
-    .style(|_| container::Style {
-        border: iced::Border {
-            color: theme::BORDER_CARD,
-            width: 1.5,
-            radius: 22.0.into(),
-        },
-        ..Default::default()
-    });
+    let cover = widgets::track_cover(seed, Length::Fixed(200.0), Length::Fixed(200.0), 22.0);
 
     let wave_row = row![
         text(format_duration_ms(active_pos_ms))
@@ -1538,8 +1500,8 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             seed,
             progress,
             app.snapshot.current_track.is_some(),
-            84,
-            56.0,
+            60,
+            54.0,
             (duration_ms > 0).then_some(duration_ms),
         ),
         text(format_duration_ms(duration_ms))
@@ -1553,49 +1515,55 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     let controls = row![
         button(widgets::icon(
             IconKind::Shuffle,
-            16.0,
+            15.0,
             if app.snapshot.shuffle {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleShuffle)
-        .padding(10)
+        .padding(8)
         .style(theme::ghost_icon_button(app.snapshot.shuffle)),
-        button(widgets::icon(IconKind::Prev, 18.0, theme::TEXT_PRIMARY))
+        button(widgets::icon(IconKind::Prev, 17.0, theme::TEXT_PRIMARY))
             .on_press(Message::Previous)
-            .padding(10)
+            .padding(8)
             .style(theme::ghost_icon_button(false)),
-        button(widgets::icon(
-            if is_playing {
-                IconKind::Pause
-            } else {
-                IconKind::Play
-            },
-            18.0,
-            theme::TEXT_ON_ACCENT,
-        ))
+        button(
+            container(widgets::icon(
+                if is_playing {
+                    IconKind::Pause
+                } else {
+                    IconKind::Play
+                },
+                18.0,
+                theme::TEXT_ON_ACCENT,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
         .on_press(Message::TogglePlayPause)
         .width(Length::Fixed(52.0))
         .height(Length::Fixed(52.0))
-        .padding(16)
+        .padding(0)
         .style(theme::play_circle_button),
-        button(widgets::icon(IconKind::Next, 18.0, theme::TEXT_PRIMARY))
+        button(widgets::icon(IconKind::Next, 17.0, theme::TEXT_PRIMARY))
             .on_press(Message::Next)
-            .padding(10)
+            .padding(8)
             .style(theme::ghost_icon_button(false)),
         button(widgets::icon(
             IconKind::Repeat,
-            16.0,
+            15.0,
             if app.snapshot.repeat != RepeatMode::Off {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::CycleRepeat)
-        .padding(10)
+        .padding(8)
         .style(theme::ghost_icon_button(
             app.snapshot.repeat != RepeatMode::Off,
         )),
@@ -1605,15 +1573,15 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             } else {
                 IconKind::Heart
             },
-            16.0,
+            15.0,
             if liked {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleLikeCurrent)
-        .padding(10)
+        .padding(8)
         .style(theme::ghost_icon_button(liked)),
     ]
     .spacing(14)
@@ -1639,17 +1607,10 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let bg = widgets::artwork_backdrop(
-        ArtStyle::HeroFluid(seed),
-        Length::Fill,
-        Length::Fill,
-        16.0,
-    );
-
-    container(stack![bg, fg])
+    container(fg)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::hero_card_box)
+        .style(theme::hero_gradient_box(seed))
         .into()
 }
 
@@ -1712,7 +1673,7 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
     let proxy_card = container(
         column![
             text("Сетевой прокси (игры идут напрямую)").size(16),
-            text("Оставьте пустым для системного прокси Windows или укажите адрес, например http://127.0.0.1:7897.")
+            text("Оставьте пустым для системного прокси или укажите адрес, например http://127.0.0.1:7897.")
                 .size(12)
                 .color(theme::TEXT_MUTED),
             row![
@@ -1761,7 +1722,7 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 .on_toggle(Message::ToggleDiscordRpc)
                 .style(theme::accent_toggler),
             toggler(app.config.autostart_minimized)
-                .label("Автозапуск с Windows свёрнутым в трей (Game Mode)")
+                .label("Автозапуск с системой в фоновом режиме (Game Mode)")
                 .on_toggle(Message::ToggleAutostart)
                 .style(theme::accent_toggler),
             text("Горячие клавиши: Ctrl+Alt+Space (Пауза) • Ctrl+Alt+←/→ (Треки) • Ctrl+Alt+↑/↓ (Громкость) • Ctrl+Alt+L (Лайк)")
@@ -1833,7 +1794,7 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
 
     let audio_device_card = container(
         column![
-            text("Устройство вывода звука (WASAPI)").size(16),
+            text("Устройство вывода звука").size(16),
             text("Направляйте музыку в наушники, колонки или виртуальный кабель для OBS/Discord.")
                 .size(12)
                 .color(theme::TEXT_MUTED),
@@ -1899,12 +1860,7 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         ),
     };
 
-    let cover = widgets::artwork_backdrop(
-        ArtStyle::TrackCover(seed),
-        Length::Fixed(44.0),
-        Length::Fixed(44.0),
-        10.0,
-    );
+    let cover = widgets::track_cover(seed, Length::Fixed(44.0), Length::Fixed(44.0), 10.0);
 
     let left_info = row![
         cover,
@@ -1928,7 +1884,7 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
             },
         ))
         .on_press(Message::ToggleLikeCurrent)
-        .padding(7)
+        .padding(5)
         .style(theme::ghost_icon_button(liked)),
     ]
     .spacing(10)
@@ -1940,47 +1896,53 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
             IconKind::Shuffle,
             14.0,
             if app.snapshot.shuffle {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleShuffle)
-        .padding(7)
+        .padding(5)
         .style(theme::ghost_icon_button(app.snapshot.shuffle)),
         button(widgets::icon(IconKind::Prev, 15.0, theme::TEXT_PRIMARY))
             .on_press(Message::Previous)
-            .padding(7)
+            .padding(5)
             .style(theme::ghost_icon_button(false)),
-        button(widgets::icon(
-            if is_playing {
-                IconKind::Pause
-            } else {
-                IconKind::Play
-            },
-            15.0,
-            theme::TEXT_ON_ACCENT,
-        ))
+        button(
+            container(widgets::icon(
+                if is_playing {
+                    IconKind::Pause
+                } else {
+                    IconKind::Play
+                },
+                15.0,
+                theme::TEXT_ON_ACCENT,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
         .on_press(Message::TogglePlayPause)
         .width(Length::Fixed(38.0))
         .height(Length::Fixed(38.0))
-        .padding(11)
+        .padding(0)
         .style(theme::play_circle_button),
         button(widgets::icon(IconKind::Next, 15.0, theme::TEXT_PRIMARY))
             .on_press(Message::Next)
-            .padding(7)
+            .padding(5)
             .style(theme::ghost_icon_button(false)),
         button(widgets::icon(
             IconKind::Repeat,
             14.0,
             if app.snapshot.repeat != RepeatMode::Off {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::CycleRepeat)
-        .padding(7)
+        .padding(5)
         .style(theme::ghost_icon_button(
             app.snapshot.repeat != RepeatMode::Off,
         )),
@@ -2018,48 +1980,48 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         .width(Length::Fill);
 
     let right_controls = row![
-        widgets::icon(IconKind::Volume, 15.0, theme::TEXT_MUTED),
+        widgets::icon(IconKind::Volume, 14.0, theme::TEXT_MUTED),
         slider(0.0..=1.0, app.snapshot.volume, Message::VolumeChanged)
             .step(0.01_f32)
             .width(Length::Fixed(96.0))
             .style(theme::accent_slider),
         button(widgets::icon(
             IconKind::Queue,
-            15.0,
+            14.0,
             if app.show_right_panel {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleRightPanel)
-        .padding(7)
+        .padding(5)
         .style(theme::ghost_icon_button(app.show_right_panel)),
         button(widgets::icon(
             IconKind::Sliders,
-            15.0,
+            14.0,
             if app.active_tab == ActiveTab::Settings {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::SelectTab(ActiveTab::Settings))
-        .padding(7)
+        .padding(5)
         .style(theme::ghost_icon_button(
             app.active_tab == ActiveTab::Settings,
         )),
         button(widgets::icon(
             IconKind::Expand,
-            15.0,
+            14.0,
             if app.fullscreen_player {
-                theme::ACCENT
+                theme::ACCENT_BRIGHT
             } else {
                 theme::TEXT_MUTED
             },
         ))
         .on_press(Message::ToggleFullscreenPlayer)
-        .padding(7)
+        .padding(5)
         .style(theme::ghost_icon_button(app.fullscreen_player)),
     ]
     .spacing(8)
