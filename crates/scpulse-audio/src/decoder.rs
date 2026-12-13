@@ -348,12 +348,12 @@ impl SymphoniaStreamSource {
         }
     }
 
-    /// Wraps this decoder in a decoupled background producer thread with a ~1.5s PCM buffer
-    /// (~512 KB RAM) so the real-time WASAPI audio callback NEVER blocks on network, disk,
-    /// or Symphonia packet decoding.
+    /// Wraps this decoder in a decoupled background producer thread with a ~3.0s PCM buffer
+    /// (~1 MB RAM) and elevated Windows thread priority so the real-time WASAPI audio callback
+    /// NEVER blocks or stutters during Alt+Tab focus switches or heavy game loading.
     pub fn into_buffered(mut self) -> BufferedPcmSource {
         const CHUNK_SAMPLES: usize = 4096;
-        const BUFFER_CHUNKS: usize = 32; // ~1.5s stereo 44.1kHz PCM in RAM
+        const BUFFER_CHUNKS: usize = 64; // ~3.0s stereo 44.1kHz PCM in RAM (~1 MB)
 
         let channels = self.channels.max(1);
         let sample_rate = self.sample_rate.max(8_000);
@@ -373,6 +373,18 @@ impl SymphoniaStreamSource {
         let _ = std::thread::Builder::new()
             .name("scpulse-dec".to_string())
             .spawn(move || {
+                #[cfg(windows)]
+                {
+                    extern "system" {
+                        fn GetCurrentThread() -> isize;
+                        fn SetThreadPriority(h_thread: isize, priority: i32) -> i32;
+                    }
+                    // THREAD_PRIORITY_ABOVE_NORMAL (1): keeps decoder fed during Alt+Tab / focus spikes
+                    // without ever competing with high-priority game render threads.
+                    unsafe {
+                        let _ = SetThreadPriority(GetCurrentThread(), 1);
+                    }
+                }
                 let mut chunk = Vec::with_capacity(CHUNK_SAMPLES);
                 loop {
                     if dec_cancel.load(Ordering::Relaxed) {
@@ -414,6 +426,7 @@ impl SymphoniaStreamSource {
             finished_flag,
             finished_notify,
             finished_sent: false,
+            thread_boosted: false,
         }
     }
 }
@@ -433,6 +446,7 @@ pub struct BufferedPcmSource {
     finished_flag: Arc<AtomicBool>,
     finished_notify: Arc<Notify>,
     finished_sent: bool,
+    thread_boosted: bool,
 }
 
 impl Drop for BufferedPcmSource {
@@ -446,6 +460,21 @@ impl Iterator for BufferedPcmSource {
 
     #[inline]
     fn next(&mut self) -> Option<f32> {
+        if !self.thread_boosted {
+            self.thread_boosted = true;
+            #[cfg(windows)]
+            {
+                extern "system" {
+                    fn GetCurrentThread() -> isize;
+                    fn SetThreadPriority(h_thread: isize, priority: i32) -> i32;
+                }
+                // THREAD_PRIORITY_HIGHEST (2) on the real-time WASAPI playback thread prevents
+                // Windows 11 foreground focus switches (Alt+Tab) from starving audio callbacks.
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), 2);
+                }
+            }
+        }
         if self.cancel_flag.load(Ordering::Relaxed) {
             return None;
         }

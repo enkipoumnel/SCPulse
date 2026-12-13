@@ -793,7 +793,8 @@ impl ScPulseUi {
         ];
 
         // Adaptive FPS cap:
-        // - 60 FPS (16ms) during active smooth scrolling or Live Lyrics animations
+        // - Native VSync (`window::frames()`) ONLY while actively smooth-scrolling (144Hz buttery scroll!)
+        // - 60 FPS (16ms) when Live Lyrics are visible during playback
         // - 20 FPS (50ms) during normal playback with window open (progress bar + wave pulse)
         // - 0 FPS (0% GPU/CPU) when paused or hidden to tray (Game Mode)
         if self.main_window.is_some() {
@@ -803,9 +804,9 @@ impl ScPulseUi {
                     && self.window_width >= 1120.0
                     && self.right_panel_mode == RightPanelMode::Lyrics);
 
-            if self.is_smooth_scrolling
-                || (self.snapshot.status == PlaybackStatus::Playing && lyrics_visible)
-            {
+            if self.is_smooth_scrolling {
+                subs.push(window::frames().map(Message::FrameTick));
+            } else if self.snapshot.status == PlaybackStatus::Playing && lyrics_visible {
                 subs.push(
                     iced::time::every(std::time::Duration::from_millis(16)).map(Message::FrameTick),
                 );
