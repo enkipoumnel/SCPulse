@@ -1,15 +1,27 @@
 use crate::media::LyricsState;
 use crate::theme;
 use crate::widgets::{self, IconKind};
-use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
+use crate::{search_input_id, ActiveTab, Message, RightPanelMode, ScPulseUi};
 use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
-    toggler, vertical_space,
+    toggler, tooltip, vertical_space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use scpulse_core::{format_duration_ms, OsdCorner, PlaybackStatus, RepeatMode, Track};
 
 pub(crate) const PAGE_SIZE: usize = 25;
+
+fn tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<'a, Message> {
+    tooltip(
+        content,
+        container(text(label).size(11).color(theme::TEXT_PRIMARY))
+            .padding([5, 9])
+            .style(theme::tooltip_box),
+        tooltip::Position::Top,
+    )
+    .gap(6)
+    .into()
+}
 
 pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
     let player_bar = build_player_bar(app);
@@ -394,6 +406,54 @@ fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
                     .into()
             }
         }
+        ActiveTab::Queue => container(
+            column![
+                row![
+                    text(format!("Очередь ({})", app.active_queue.len()))
+                        .size(20)
+                        .color(theme::TEXT_PRIMARY),
+                    horizontal_space(),
+                    button(text("Live Lyrics").size(12))
+                        .on_press(Message::SelectTab(ActiveTab::Lyrics))
+                        .padding([6, 12])
+                        .style(theme::pill_subtle_button),
+                ]
+                .align_y(Alignment::Center),
+                build_queue_list(app),
+            ]
+            .spacing(12)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        ActiveTab::Lyrics => container(
+            column![
+                row![
+                    text("Live Lyrics").size(20).color(theme::TEXT_PRIMARY),
+                    container(text("LIVE").size(10))
+                        .padding([3, 8])
+                        .style(theme::status_pill_accent),
+                    horizontal_space(),
+                    button(text(format!("Очередь ({})", app.active_queue.len())).size(12))
+                        .on_press(Message::SelectTab(ActiveTab::Queue))
+                        .padding([6, 12])
+                        .style(theme::pill_subtle_button),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                container(build_lyrics_body(app, true))
+                    .padding(18)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::card_box),
+            ]
+            .spacing(12)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
         ActiveTab::Settings => build_settings_view(app),
     };
 
@@ -407,44 +467,66 @@ fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
 }
 
 fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
-    let search_box = container(
-        row![
-            widgets::icon(IconKind::Search, 15.0, theme::TEXT_MUTED),
-            text_input(
-                "Поиск треков, артистов или URL SoundCloud...",
-                &app.search_query,
-            )
-            .on_input(Message::SearchQueryChanged)
-            .on_submit(Message::SubmitSearch)
-            .padding([6, 4])
-            .size(13)
-            .width(Length::Fill)
-            .style(theme::search_input),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .padding([2, 12]),
-    )
-    .width(Length::FillPortion(4))
-    .style(theme::search_shell);
+    let mut search_inner = row![
+        widgets::icon(IconKind::Search, 15.0, theme::TEXT_MUTED),
+        text_input(
+            "Поиск треков, артистов или URL SoundCloud... (Ctrl+F)",
+            &app.search_query,
+        )
+        .id(search_input_id())
+        .on_input(Message::SearchQueryChanged)
+        .on_submit(Message::SubmitSearch)
+        .padding([6, 4])
+        .size(13)
+        .width(Length::Fill)
+        .style(theme::search_input),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .padding([2, 12]);
 
-    let queue_toggle = button(widgets::icon(
-        IconKind::Queue,
-        14.0,
-        if app.show_right_panel {
-            theme::ACCENT_BRIGHT
-        } else {
-            theme::TEXT_MUTED
-        },
-    ))
-    .on_press(Message::ToggleRightPanel)
-    .padding(6)
-    .style(theme::ghost_icon_button(app.show_right_panel));
+    if !app.search_query.is_empty() {
+        search_inner = search_inner.push(
+            button(widgets::icon(IconKind::Close, 12.0, theme::TEXT_MUTED))
+                .on_press(Message::ClearSearch)
+                .padding(4)
+                .style(theme::ghost_icon_button(false)),
+        );
+    }
 
-    let fullscreen_btn = button(widgets::icon(IconKind::Expand, 14.0, theme::TEXT_MUTED))
-        .on_press(Message::ToggleFullscreenPlayer)
+    let search_box = container(search_inner)
+        .width(Length::FillPortion(4))
+        .style(theme::search_shell);
+
+    let queue_active = if app.window_width < 1120.0 {
+        app.active_tab == ActiveTab::Queue
+    } else {
+        app.show_right_panel
+    };
+
+    let queue_toggle = tip(
+        button(widgets::icon(
+            IconKind::Queue,
+            14.0,
+            if queue_active {
+                theme::ACCENT_BRIGHT
+            } else {
+                theme::TEXT_MUTED
+            },
+        ))
+        .on_press(Message::ToggleRightPanel)
         .padding(6)
-        .style(theme::ghost_icon_button(false));
+        .style(theme::ghost_icon_button(queue_active)),
+        "Очередь и панель справа",
+    );
+
+    let fullscreen_btn = tip(
+        button(widgets::icon(IconKind::Expand, 14.0, theme::TEXT_MUTED))
+            .on_press(Message::ToggleFullscreenPlayer)
+            .padding(6)
+            .style(theme::ghost_icon_button(false)),
+        "Трек во весь экран",
+    );
 
     let is_compact = app.window_width < 1040.0;
     let game_mode_btn: Element<'_, Message> = if is_compact {
@@ -552,15 +634,31 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
 
     let mut dots = row![].spacing(6).align_y(Alignment::Center);
     let dot_count = featured.len().clamp(1, 5);
+    if dot_count > 1 {
+        dots = dots.push(
+            button(text("‹").size(14))
+                .on_press(Message::HeroStep(-1))
+                .padding([2, 6])
+                .style(theme::ghost_icon_button(false)),
+        );
+    }
     for i in 0..dot_count {
         let is_active = i == active_idx;
         dots = dots.push(
             button(horizontal_space())
                 .on_press(Message::SelectHero(i))
-                .width(Length::Fixed(if is_active { 18.0 } else { 6.0 }))
-                .height(Length::Fixed(6.0))
+                .width(Length::Fixed(if is_active { 20.0 } else { 8.0 }))
+                .height(Length::Fixed(8.0))
                 .padding(0)
                 .style(theme::carousel_dot(is_active)),
+        );
+    }
+    if dot_count > 1 {
+        dots = dots.push(
+            button(text("›").size(14))
+                .on_press(Message::HeroStep(1))
+                .padding([2, 6])
+                .style(theme::ghost_icon_button(false)),
         );
     }
 
@@ -952,22 +1050,32 @@ fn build_waveform_track_row<'a>(
         .width(Length::Fixed(42.0))
         .color(theme::TEXT_MUTED);
 
-    let heart_icon = widgets::icon(
+    let heart_btn = tip(
+        button(widgets::icon(
+            if track.liked {
+                IconKind::HeartFilled
+            } else {
+                IconKind::Heart
+            },
+            14.0,
+            if track.liked {
+                theme::ACCENT
+            } else {
+                theme::TEXT_MUTED
+            },
+        ))
+        .on_press(Message::ToggleLikeTrack(track.clone()))
+        .padding(6)
+        .style(theme::ghost_icon_button(track.liked)),
         if track.liked {
-            IconKind::HeartFilled
+            "Убрать из избранного"
         } else {
-            IconKind::Heart
-        },
-        14.0,
-        if track.liked {
-            theme::ACCENT
-        } else {
-            theme::TEXT_MUTED
+            "Добавить в избранное"
         },
     );
 
     let row_inner = if is_narrow {
-        row![cover, play_btn, meta, duration, heart_icon]
+        row![cover, play_btn, meta, duration, heart_btn]
             .spacing(10)
             .align_y(Alignment::Center)
     } else {
@@ -983,7 +1091,7 @@ fn build_waveform_track_row<'a>(
             bars,
             30.0,
         );
-        row![cover, play_btn, meta, wave, duration, heart_icon]
+        row![cover, play_btn, meta, wave, duration, heart_btn]
             .spacing(12)
             .align_y(Alignment::Center)
     };
@@ -1078,12 +1186,48 @@ fn build_track_list_view<'a>(
     let mut col = column![header_row].spacing(12).height(Length::Fill);
 
     if show_filter {
-        let filter_input = text_input("Фильтр по названию или артисту...", &app.likes_filter)
-            .on_input(Message::LikesFilterChanged)
-            .padding([8, 12])
-            .size(13)
-            .style(theme::dark_input);
-        col = col.push(filter_input);
+        let mut filter_row = row![
+            text_input("Фильтр по названию или артисту...", &app.likes_filter)
+                .on_input(Message::LikesFilterChanged)
+                .padding([8, 12])
+                .size(13)
+                .width(Length::Fill)
+                .style(theme::dark_input),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if !app.likes_filter.is_empty() {
+            filter_row = filter_row.push(
+                button(widgets::icon(IconKind::Close, 13.0, theme::TEXT_MUTED))
+                    .on_press(Message::ClearLikesFilter)
+                    .padding(7)
+                    .style(theme::subtle_button),
+            );
+        }
+        col = col.push(filter_row);
+    }
+
+    if app.active_tab == ActiveTab::Search && app.is_searching {
+        col = col.push(
+            container(
+                column![
+                    text(format!("Ищем «{}» на SoundCloud…", app.last_search_query))
+                        .size(15)
+                        .color(theme::ACCENT_BRIGHT),
+                    text("Загружаем треки, обложки и аудиоволны")
+                        .size(12)
+                        .color(theme::TEXT_MUTED),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .padding([36, 24])
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .style(theme::card_box),
+        );
+        return col.into();
     }
 
     if total_items == 0 {
@@ -1333,7 +1477,7 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     if app.snapshot.current_track.is_some() {
-        top_row = top_row.push(
+        top_row = top_row.push(tip(
             button(widgets::icon(
                 IconKind::ExternalLink,
                 13.0,
@@ -1342,27 +1486,30 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
             .on_press(Message::OpenCurrentInBrowser)
             .padding(4)
             .style(theme::ghost_icon_button(false)),
-        );
+            "Открыть на SoundCloud",
+        ));
     }
 
-    top_row = top_row.push(
+    top_row = top_row.push(tip(
         button(widgets::icon(IconKind::Expand, 13.0, theme::TEXT_SECONDARY))
             .on_press(Message::ToggleFullscreenPlayer)
             .padding(4)
             .style(theme::ghost_icon_button(false)),
-    );
+        "Трек во весь экран",
+    ));
 
     let cover = widgets::track_cover(
         seed,
         art_handle,
-        Length::Fixed(92.0),
-        Length::Fixed(92.0),
-        14.0,
+        Length::Fixed(116.0),
+        Length::Fixed(116.0),
+        16.0,
     );
 
     let wave_row = row![
         text(format_duration_ms(active_pos_ms))
             .size(10)
+            .wrapping(text::Wrapping::None)
             .color(theme::TEXT_MUTED),
         widgets::waveform(
             seed,
@@ -1372,85 +1519,26 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
             is_playing,
             app.anim_phase,
             42,
-            24.0,
+            26.0,
         ),
         text(format_duration_ms(duration_ms))
             .size(10)
+            .wrapping(text::Wrapping::None)
             .color(theme::TEXT_MUTED),
     ]
     .spacing(6)
-    .align_y(Alignment::Center);
-
-    let controls = row![
-        button(widgets::icon(
-            IconKind::Shuffle,
-            13.0,
-            if app.snapshot.shuffle {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::ToggleShuffle)
-        .padding(5)
-        .style(theme::ghost_icon_button(app.snapshot.shuffle)),
-        button(widgets::icon(IconKind::Prev, 14.0, theme::TEXT_PRIMARY))
-            .on_press(Message::Previous)
-            .padding(5)
-            .style(theme::ghost_icon_button(false)),
-        button(
-            container(widgets::icon(
-                if is_playing {
-                    IconKind::Pause
-                } else {
-                    IconKind::Play
-                },
-                14.0,
-                theme::TEXT_ON_ACCENT,
-            ))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::TogglePlayPause)
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0))
-        .padding(0)
-        .style(theme::play_circle_button),
-        button(widgets::icon(IconKind::Next, 14.0, theme::TEXT_PRIMARY))
-            .on_press(Message::Next)
-            .padding(5)
-            .style(theme::ghost_icon_button(false)),
-        button(widgets::icon(
-            IconKind::Repeat,
-            13.0,
-            if app.snapshot.repeat != RepeatMode::Off {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::CycleRepeat)
-        .padding(5)
-        .style(theme::ghost_icon_button(
-            app.snapshot.repeat != RepeatMode::Off,
-        )),
-    ]
-    .spacing(8)
     .align_y(Alignment::Center);
 
     let card_fg = column![
         top_row,
         cover,
         column![
-            text(title).size(14).color(theme::TEXT_PRIMARY),
+            text(title).size(15).color(theme::TEXT_PRIMARY),
             text(artist).size(12).color(theme::TEXT_MUTED),
         ]
         .spacing(2)
         .align_x(Alignment::Center),
         wave_row,
-        controls,
     ]
     .spacing(10)
     .align_x(Alignment::Center)
@@ -1993,10 +2081,19 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                     .on_press(Message::SyncAccount)
                     .padding([8, 14])
                     .style(theme::pill_subtle_button),
-                button(text("Выйти").size(13))
-                    .on_press(Message::Logout)
-                    .padding([8, 14])
-                    .style(theme::pill_subtle_button),
+                button(text(if app.confirm_logout {
+                    "Подтвердить выход?"
+                } else {
+                    "Выйти"
+                })
+                .size(13))
+                .on_press(Message::Logout)
+                .padding([8, 14])
+                .style(if app.confirm_logout {
+                    theme::danger_button
+                } else {
+                    theme::pill_subtle_button
+                }),
             ]
             .spacing(8),
             row![
@@ -2099,10 +2196,19 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 .size(13)
                 .color(theme::TEXT_MUTED),
                 horizontal_space(),
-                button(text("Очистить кэш").size(12))
-                    .on_press(Message::ClearAudioCache)
-                    .padding([7, 14])
-                    .style(theme::pill_subtle_button),
+                button(text(if app.confirm_clear_cache {
+                    "Точно очистить?"
+                } else {
+                    "Очистить кэш"
+                })
+                .size(12))
+                .on_press(Message::ClearAudioCache)
+                .padding([7, 14])
+                .style(if app.confirm_clear_cache {
+                    theme::danger_button
+                } else {
+                    theme::pill_subtle_button
+                }),
             ]
             .align_y(Alignment::Center),
         ]
@@ -2252,61 +2358,92 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let is_playing = app.snapshot.status == PlaybackStatus::Playing;
-    let controls_row = row![
-        button(widgets::icon(
-            IconKind::Shuffle,
-            14.0,
-            if app.snapshot.shuffle {
-                theme::ACCENT_BRIGHT
+    let is_buffering = app.snapshot.status == PlaybackStatus::Buffering;
+    let play_center: Element<'_, Message> = if is_buffering {
+        text("…").size(18).color(theme::TEXT_ON_ACCENT).into()
+    } else {
+        widgets::icon(
+            if is_playing {
+                IconKind::Pause
             } else {
-                theme::TEXT_MUTED
+                IconKind::Play
             },
-        ))
-        .on_press(Message::ToggleShuffle)
-        .padding(5)
-        .style(theme::ghost_icon_button(app.snapshot.shuffle)),
-        button(widgets::icon(IconKind::Prev, 15.0, theme::TEXT_PRIMARY))
-            .on_press(Message::Previous)
-            .padding(5)
-            .style(theme::ghost_icon_button(false)),
-        button(
-            container(widgets::icon(
-                if is_playing {
-                    IconKind::Pause
-                } else {
-                    IconKind::Play
-                },
-                15.0,
-                theme::TEXT_ON_ACCENT,
-            ))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
+            15.0,
+            theme::TEXT_ON_ACCENT,
         )
-        .on_press(Message::TogglePlayPause)
-        .width(Length::Fixed(38.0))
-        .height(Length::Fixed(38.0))
-        .padding(0)
-        .style(theme::play_circle_button),
-        button(widgets::icon(IconKind::Next, 15.0, theme::TEXT_PRIMARY))
-            .on_press(Message::Next)
+    };
+    let controls_row = row![
+        tip(
+            button(widgets::icon(
+                IconKind::Shuffle,
+                14.0,
+                if app.snapshot.shuffle {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .on_press(Message::ToggleShuffle)
             .padding(5)
-            .style(theme::ghost_icon_button(false)),
-        button(widgets::icon(
-            IconKind::Repeat,
-            14.0,
-            if app.snapshot.repeat != RepeatMode::Off {
-                theme::ACCENT_BRIGHT
+            .style(theme::ghost_icon_button(app.snapshot.shuffle)),
+            "Перемешать",
+        ),
+        tip(
+            button(widgets::icon(IconKind::Prev, 15.0, theme::TEXT_PRIMARY))
+                .on_press(Message::Previous)
+                .padding(5)
+                .style(theme::ghost_icon_button(false)),
+            "Предыдущий трек",
+        ),
+        tip(
+            button(
+                container(play_center)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .on_press(Message::TogglePlayPause)
+            .width(Length::Fixed(38.0))
+            .height(Length::Fixed(38.0))
+            .padding(0)
+            .style(theme::play_circle_button),
+            if is_buffering {
+                "Загрузка потока…"
+            } else if is_playing {
+                "Пауза (Ctrl+Space)"
             } else {
-                theme::TEXT_MUTED
+                "Играть (Ctrl+Space)"
             },
-        ))
-        .on_press(Message::CycleRepeat)
-        .padding(5)
-        .style(theme::ghost_icon_button(
-            app.snapshot.repeat != RepeatMode::Off,
-        )),
+        ),
+        tip(
+            button(widgets::icon(IconKind::Next, 15.0, theme::TEXT_PRIMARY))
+                .on_press(Message::Next)
+                .padding(5)
+                .style(theme::ghost_icon_button(false)),
+            "Следующий трек",
+        ),
+        tip(
+            button(widgets::icon(
+                IconKind::Repeat,
+                14.0,
+                if app.snapshot.repeat != RepeatMode::Off {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .on_press(Message::CycleRepeat)
+            .padding(5)
+            .style(theme::ghost_icon_button(
+                app.snapshot.repeat != RepeatMode::Off,
+            )),
+            match app.snapshot.repeat {
+                RepeatMode::Off => "Повтор: выкл",
+                RepeatMode::All => "Повтор: все треки",
+                RepeatMode::One => "Повтор: текущий трек",
+            },
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -2341,67 +2478,88 @@ fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    let lyrics_active = app.show_right_panel && app.right_panel_mode == RightPanelMode::Lyrics;
+    let lyrics_active = if app.window_width < 1120.0 {
+        app.active_tab == ActiveTab::Lyrics
+    } else {
+        app.show_right_panel && app.right_panel_mode == RightPanelMode::Lyrics
+    };
+    let queue_active_bar = if app.window_width < 1120.0 {
+        app.active_tab == ActiveTab::Queue
+    } else {
+        app.show_right_panel && app.right_panel_mode == RightPanelMode::Queue
+    };
     let right_controls = row![
         widgets::icon(IconKind::Volume, 14.0, theme::TEXT_MUTED),
         slider(0.0..=1.0, app.snapshot.volume, Message::VolumeChanged)
             .step(0.01_f32)
             .width(Length::Fixed(92.0))
             .style(theme::accent_slider),
-        button(widgets::icon(
-            IconKind::Lyrics,
-            14.0,
-            if lyrics_active {
-                theme::ACCENT_BRIGHT
+        tip(
+            button(widgets::icon(
+                IconKind::Lyrics,
+                14.0,
+                if lyrics_active {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .on_press(Message::SetRightPanelMode(if lyrics_active {
+                RightPanelMode::Queue
             } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::SetRightPanelMode(if lyrics_active {
-            RightPanelMode::Queue
-        } else {
-            RightPanelMode::Lyrics
-        }))
-        .padding(5)
-        .style(theme::ghost_icon_button(lyrics_active)),
-        button(widgets::icon(
-            IconKind::Queue,
-            14.0,
-            if app.show_right_panel && !lyrics_active {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::ToggleRightPanel)
-        .padding(5)
-        .style(theme::ghost_icon_button(app.show_right_panel)),
-        button(widgets::icon(
-            IconKind::Sliders,
-            14.0,
-            if app.active_tab == ActiveTab::Settings {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::SelectTab(ActiveTab::Settings))
-        .padding(5)
-        .style(theme::ghost_icon_button(
-            app.active_tab == ActiveTab::Settings,
-        )),
-        button(widgets::icon(
-            IconKind::Expand,
-            14.0,
-            if app.fullscreen_player {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_MUTED
-            },
-        ))
-        .on_press(Message::ToggleFullscreenPlayer)
-        .padding(5)
-        .style(theme::ghost_icon_button(app.fullscreen_player)),
+                RightPanelMode::Lyrics
+            }))
+            .padding(5)
+            .style(theme::ghost_icon_button(lyrics_active)),
+            "Live Lyrics",
+        ),
+        tip(
+            button(widgets::icon(
+                IconKind::Queue,
+                14.0,
+                if queue_active_bar {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .on_press(Message::ToggleRightPanel)
+            .padding(5)
+            .style(theme::ghost_icon_button(queue_active_bar)),
+            "Очередь",
+        ),
+        tip(
+            button(widgets::icon(
+                IconKind::Sliders,
+                14.0,
+                if app.active_tab == ActiveTab::Settings {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .on_press(Message::SelectTab(ActiveTab::Settings))
+            .padding(5)
+            .style(theme::ghost_icon_button(
+                app.active_tab == ActiveTab::Settings,
+            )),
+            "Настройки",
+        ),
+        tip(
+            button(widgets::icon(
+                IconKind::Expand,
+                14.0,
+                if app.fullscreen_player {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .on_press(Message::ToggleFullscreenPlayer)
+            .padding(5)
+            .style(theme::ghost_icon_button(app.fullscreen_player)),
+            "Трек во весь экран (Esc)",
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);

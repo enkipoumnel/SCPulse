@@ -288,6 +288,9 @@ impl CoreController {
             PlayerCommand::ToggleLikeCurrent => {
                 self.toggle_like_current_track().await;
             }
+            PlayerCommand::ToggleLikeTrack(track) => {
+                self.toggle_like_track(*track).await;
+            }
             PlayerCommand::SolveCaptcha { url, retry_like } => {
                 match solve_datadome_captcha_in_window(
                     &url,
@@ -663,22 +666,27 @@ impl CoreController {
     }
 
     async fn toggle_like_current_track(&mut self) {
-        let Some(track) = self.queue.get_mut(self.queue_index) else {
+        let Some(track) = self.queue.get(self.queue_index).cloned() else {
             return;
         };
+        self.toggle_like_track(track).await;
+    }
+
+    async fn toggle_like_track(&mut self, track: Track) {
         let Some(profile) = &self.profile else {
             let _ = self.event_tx.send(CoreEvent::Error(
-                "Login to SoundCloud first to sync track likes".into(),
+                "Войдите в SoundCloud, чтобы сохранять лайки.".into(),
             ));
             return;
         };
 
-        let target_liked = !track.liked;
+        let currently_liked = self.liked_ids.contains(&track.id) || track.liked;
+        let target_liked = !currently_liked;
         let track_id = track.id;
         let track_title = track.title.clone();
         let track_artist = track.artist.clone();
         let track_art = track.artwork_small();
-        let track_clone = track.clone();
+        let track_clone = track;
 
         let remote_res = self.sc.set_track_like(profile.id, track_id, target_liked).await;
 
@@ -720,9 +728,13 @@ impl CoreController {
                         false,
                     );
                 }
-                let _ = self
-                    .event_tx
-                    .send(CoreEvent::Error(format!("Не удалось синхронизировать лайк: {err}")));
+                let _ = self.event_tx.send(CoreEvent::Error(
+                    if matches!(err, scpulse_sc::ScError::Unauthorized(_)) {
+                        "Сессия SoundCloud истекла (401) — войдите снова, чтобы синхронизировать лайки.".into()
+                    } else {
+                        format!("Не удалось синхронизировать лайк с SoundCloud: {err}")
+                    },
+                ));
             }
         }
     }
@@ -736,8 +748,10 @@ impl CoreController {
         track_clone: Track,
         target_liked: bool,
     ) {
-        if let Some(q_track) = self.queue.get_mut(self.queue_index) {
-            q_track.liked = target_liked;
+        for q_track in &mut self.queue {
+            if q_track.id == track_id {
+                q_track.liked = target_liked;
+            }
         }
         if target_liked {
             self.liked_ids.insert(track_id);
@@ -774,9 +788,15 @@ impl CoreController {
         info!("Syncing personal SoundCloud account...");
         let profile = match self.sc.get_me().await {
             Ok(p) => p,
+            Err(scpulse_sc::ScError::Unauthorized(_)) => {
+                let _ = self.event_tx.send(CoreEvent::Error(
+                    "Сессия SoundCloud истекла (401) — нажмите «Войти снова» для повторной авторизации.".into(),
+                ));
+                return;
+            }
             Err(err) => {
                 let _ = self.event_tx.send(CoreEvent::Error(format!(
-                    "Account authentication failed: {err}"
+                    "Ошибка синхронизации аккаунта SoundCloud: {err}"
                 )));
                 return;
             }

@@ -64,6 +64,7 @@ pub enum PlayerCommand {
     SetShuffle(bool),
     SetRepeat(RepeatMode),
     ToggleLikeCurrent,
+    ToggleLikeTrack(Box<Track>),
     SolveCaptcha {
         url: String,
         retry_like: Option<(u64, bool)>,

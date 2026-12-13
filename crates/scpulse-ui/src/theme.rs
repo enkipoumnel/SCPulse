@@ -19,10 +19,10 @@ pub const ACCENT_PRESSED: Color = Color::from_rgb(155.0 / 255.0, 107.0 / 255.0, 
 pub const ACCENT_PILL_BG: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.16);
 pub const ACCENT_GLOW_BG: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.24);
 
-pub const TEXT_PRIMARY: Color = Color::from_rgb(244.0 / 255.0, 241.0 / 255.0, 250.0 / 255.0);
-pub const TEXT_SECONDARY: Color = Color::from_rgb(198.0 / 255.0, 190.0 / 255.0, 217.0 / 255.0);
-pub const TEXT_MUTED: Color = Color::from_rgb(136.0 / 255.0, 126.0 / 255.0, 160.0 / 255.0);
-pub const TEXT_DIM: Color = Color::from_rgb(93.0 / 255.0, 84.0 / 255.0, 115.0 / 255.0);
+pub const TEXT_PRIMARY: Color = Color::from_rgb(246.0 / 255.0, 243.0 / 255.0, 252.0 / 255.0);
+pub const TEXT_SECONDARY: Color = Color::from_rgb(206.0 / 255.0, 198.0 / 255.0, 224.0 / 255.0);
+pub const TEXT_MUTED: Color = Color::from_rgb(167.0 / 255.0, 157.0 / 255.0, 192.0 / 255.0);
+pub const TEXT_DIM: Color = Color::from_rgb(139.0 / 255.0, 128.0 / 255.0, 166.0 / 255.0);
 pub const TEXT_ON_ACCENT: Color = Color::from_rgb(19.0 / 255.0, 14.0 / 255.0, 31.0 / 255.0);
 
 pub const BORDER_SUBTLE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.075);
@@ -289,6 +289,40 @@ pub fn status_pill_muted(_theme: &Theme) -> container::Style {
 pub fn divider_line(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BORDER_SUBTLE)),
+        ..Default::default()
+    }
+}
+
+pub fn tooltip_box(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BG_SURFACE_ELEVATED)),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: BORDER_CARD,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => Color::from_rgb(220.0 / 255.0, 68.0 / 255.0, 88.0 / 255.0),
+        _ => Color::from_rgba(220.0 / 255.0, 68.0 / 255.0, 88.0 / 255.0, 0.24),
+    };
+    let text_color = match status {
+        button::Status::Hovered => Color::WHITE,
+        _ => Color::from_rgb(252.0 / 255.0, 165.0 / 255.0, 175.0 / 255.0),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color,
+        border: Border {
+            color: Color::from_rgba(220.0 / 255.0, 68.0 / 255.0, 88.0 / 255.0, 0.55),
+            width: 1.0,
+            radius: 20.0.into(),
+        },
         ..Default::default()
     }
 }

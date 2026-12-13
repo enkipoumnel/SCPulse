@@ -4,7 +4,8 @@ mod views;
 mod widgets;
 
 use futures_util::SinkExt;
-use iced::widget::image;
+use iced::keyboard;
+use iced::widget::{image, text_input};
 use iced::{window, Element, Size, Subscription, Task, Theme};
 use media::LyricsState;
 use scpulse_core::{
@@ -36,6 +37,8 @@ pub enum ActiveTab {
     PlaylistDetail(usize),
     History,
     Search,
+    Queue,
+    Lyrics,
     Settings,
 }
 
@@ -62,8 +65,10 @@ pub enum Message {
     // Navigation & Layout
     SelectTab(ActiveTab),
     SearchQueryChanged(String),
+    ClearSearch,
     SubmitSearch,
     LikesFilterChanged(String),
+    ClearLikesFilter,
     SetPage(usize),
     ToggleRightPanel,
     SetRightPanelMode(RightPanelMode),
@@ -71,9 +76,11 @@ pub enum Message {
     EnterGameMode,
     DismissBanner,
     SolvePendingCaptcha,
+    KeyShortcut(ShortcutAction),
 
     // Home Dashboard Interactions
     SelectHero(usize),
+    HeroStep(isize),
     PlayHero,
     PlayMixCard(u8),
     PlayFeedTrack(usize),
@@ -89,6 +96,7 @@ pub enum Message {
     ToggleShuffle,
     CycleRepeat,
     ToggleLikeCurrent,
+    ToggleLikeTrack(Track),
     OpenCurrentInBrowser,
     VolumeChanged(f32),
     SeekDragging(f32),
@@ -111,6 +119,18 @@ pub enum Message {
     ClearAudioCache,
     SelectOutputDevice(Option<String>),
     ToggleAutostart(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    Escape,
+    FocusSearch,
+    TogglePlayPause,
+    SeekRelative(i64),
+}
+
+pub(crate) fn search_input_id() -> text_input::Id {
+    text_input::Id::new("scpulse-global-search")
 }
 
 pub struct GuiLaunchArgs {
@@ -165,11 +185,14 @@ pub struct ScPulseUi {
 
     pub(crate) search_query: String,
     pub(crate) last_search_query: String,
+    pub(crate) is_searching: bool,
     pub(crate) likes_filter: String,
     pub(crate) manual_token_input: String,
     pub(crate) proxy_input: String,
     pub(crate) status_banner: Option<String>,
     pub(crate) pending_captcha: Option<(String, u64, bool)>,
+    pub(crate) confirm_logout: bool,
+    pub(crate) confirm_clear_cache: bool,
 
     pub(crate) snapshot: PlayerSnapshot,
     pub(crate) display_position_ms: u64,
@@ -216,11 +239,14 @@ impl ScPulseUi {
             lyrics_state: LyricsState::Idle,
             search_query: String::new(),
             last_search_query: String::new(),
+            is_searching: false,
             likes_filter: String::new(),
             manual_token_input: String::new(),
             proxy_input,
             status_banner: None,
             pending_captcha: None,
+            confirm_logout: false,
+            confirm_clear_cache: false,
             snapshot: PlayerSnapshot {
                 volume: initial_vol,
                 ..Default::default()
@@ -499,10 +525,25 @@ impl ScPulseUi {
                 self.active_tab = tab;
                 self.fullscreen_player = false;
                 self.list_page = 0;
+                self.confirm_logout = false;
+                self.confirm_clear_cache = false;
+                if tab == ActiveTab::Lyrics {
+                    if let Some(track) = self.snapshot.current_track.clone() {
+                        return Task::batch([
+                            self.prefetch_visible_media(),
+                            self.fetch_lyrics_for_track(&track),
+                        ]);
+                    }
+                }
                 self.prefetch_visible_media()
             }
             Message::SearchQueryChanged(q) => {
                 self.search_query = q;
+                Task::none()
+            }
+            Message::ClearSearch => {
+                self.search_query.clear();
+                self.is_searching = false;
                 Task::none()
             }
             Message::SubmitSearch => {
@@ -514,6 +555,7 @@ impl ScPulseUi {
                         let _ = self.cmd_tx.send(PlayerCommand::ResolveUrl(q));
                     } else {
                         self.last_search_query = q.clone();
+                        self.is_searching = true;
                         self.active_tab = ActiveTab::Search;
                         self.list_page = 0;
                         let _ = self.cmd_tx.send(PlayerCommand::Search(q));
@@ -526,17 +568,40 @@ impl ScPulseUi {
                 self.list_page = 0;
                 Task::none()
             }
+            Message::ClearLikesFilter => {
+                self.likes_filter.clear();
+                self.list_page = 0;
+                Task::none()
+            }
             Message::SetPage(p) => {
                 self.list_page = p;
                 self.prefetch_visible_media()
             }
             Message::ToggleRightPanel => {
-                self.show_right_panel = !self.show_right_panel;
+                if self.window_width < 1120.0 {
+                    // On compact/tiled windows, open Queue directly in the center pane (3A)
+                    self.fullscreen_player = false;
+                    self.active_tab = if self.active_tab == ActiveTab::Queue {
+                        ActiveTab::Home
+                    } else {
+                        ActiveTab::Queue
+                    };
+                } else {
+                    self.show_right_panel = !self.show_right_panel;
+                }
                 Task::none()
             }
             Message::SetRightPanelMode(mode) => {
-                self.right_panel_mode = mode;
-                self.show_right_panel = true;
+                if self.window_width < 1120.0 {
+                    self.fullscreen_player = false;
+                    self.active_tab = match mode {
+                        RightPanelMode::Queue => ActiveTab::Queue,
+                        RightPanelMode::Lyrics => ActiveTab::Lyrics,
+                    };
+                } else {
+                    self.right_panel_mode = mode;
+                    self.show_right_panel = true;
+                }
                 if mode == RightPanelMode::Lyrics {
                     if let Some(track) = self.snapshot.current_track.clone() {
                         return self.fetch_lyrics_for_track(&track);
@@ -544,6 +609,37 @@ impl ScPulseUi {
                 }
                 Task::none()
             }
+            Message::KeyShortcut(action) => match action {
+                ShortcutAction::Escape => {
+                    if self.fullscreen_player {
+                        self.fullscreen_player = false;
+                    } else if self.confirm_logout || self.confirm_clear_cache {
+                        self.confirm_logout = false;
+                        self.confirm_clear_cache = false;
+                    } else if self.status_banner.is_some() {
+                        self.status_banner = None;
+                        self.pending_captcha = None;
+                    }
+                    Task::none()
+                }
+                ShortcutAction::FocusSearch => {
+                    self.fullscreen_player = false;
+                    text_input::focus(search_input_id())
+                }
+                ShortcutAction::TogglePlayPause => {
+                    let _ = self.cmd_tx.send(PlayerCommand::TogglePlayPause);
+                    Task::none()
+                }
+                ShortcutAction::SeekRelative(delta_ms) => {
+                    if let Some(track) = &self.snapshot.current_track {
+                        let cur = self.display_position_ms as i64;
+                        let target = (cur + delta_ms).clamp(0, track.duration_ms as i64) as u64;
+                        self.display_position_ms = target;
+                        let _ = self.cmd_tx.send(PlayerCommand::Seek(target));
+                    }
+                    Task::none()
+                }
+            },
             Message::ToggleFullscreenPlayer => {
                 self.fullscreen_player = !self.fullscreen_player;
                 if self.fullscreen_player {
@@ -571,6 +667,11 @@ impl ScPulseUi {
             }
             Message::SelectHero(idx) => {
                 self.hero_index = idx;
+                Task::none()
+            }
+            Message::HeroStep(delta) => {
+                let len = self.home_featured_tracks().len().clamp(1, 5) as isize;
+                self.hero_index = ((self.hero_index as isize + delta).rem_euclid(len)) as usize;
                 Task::none()
             }
             Message::PlayHero => {
@@ -692,6 +793,12 @@ impl ScPulseUi {
                 let _ = self.cmd_tx.send(PlayerCommand::ToggleLikeCurrent);
                 Task::none()
             }
+            Message::ToggleLikeTrack(track) => {
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::ToggleLikeTrack(Box::new(track)));
+                Task::none()
+            }
             Message::OpenCurrentInBrowser => {
                 if let Some(track) = &self.snapshot.current_track {
                     if track.permalink_url.starts_with("https://") {
@@ -749,6 +856,11 @@ impl ScPulseUi {
                 Task::none()
             }
             Message::Logout => {
+                if !self.confirm_logout {
+                    self.confirm_logout = true;
+                    return Task::none();
+                }
+                self.confirm_logout = false;
                 self.username = None;
                 self.liked_tracks.clear();
                 self.playlists.clear();
@@ -807,6 +919,11 @@ impl ScPulseUi {
                 Task::none()
             }
             Message::ClearAudioCache => {
+                if !self.confirm_clear_cache {
+                    self.confirm_clear_cache = true;
+                    return Task::none();
+                }
+                self.confirm_clear_cache = false;
                 let _ = self.cmd_tx.send(PlayerCommand::ClearAudioCache);
                 self.cache_size_bytes = 0;
                 self.status_banner = Some("Офлайн-кэш аудио очищен.".into());
@@ -878,8 +995,31 @@ impl ScPulseUi {
             CoreEvent::SearchResults { query, tracks } => {
                 self.last_search_query = query;
                 self.search_results = tracks;
+                self.is_searching = false;
                 self.status_banner = None;
                 self.prefetch_visible_media()
+            }
+            CoreEvent::LikeToggled {
+                track_id, liked, ..
+            } => {
+                for list in [
+                    &mut self.stream_feed,
+                    &mut self.search_results,
+                    &mut self.history_tracks,
+                    &mut self.active_queue,
+                ] {
+                    for t in list.iter_mut() {
+                        if t.id == track_id {
+                            t.liked = liked;
+                        }
+                    }
+                }
+                if let Some(cur) = &mut self.snapshot.current_track {
+                    if cur.id == track_id {
+                        cur.liked = liked;
+                    }
+                }
+                Task::none()
             }
             CoreEvent::AuthStatusChanged {
                 authenticated,
@@ -905,6 +1045,7 @@ impl ScPulseUi {
                 Task::none()
             }
             CoreEvent::Error(err) => {
+                self.is_searching = false;
                 self.status_banner = Some(err);
                 Task::none()
             }
@@ -936,6 +1077,26 @@ impl ScPulseUi {
         let mut subs = vec![
             window::close_requests().map(Message::WindowCloseRequested),
             window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
+            keyboard::on_key_press(|key, modifiers| match key {
+                keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                    Some(Message::KeyShortcut(ShortcutAction::Escape))
+                }
+                keyboard::Key::Character(ref c)
+                    if modifiers.command() && c.eq_ignore_ascii_case("f") =>
+                {
+                    Some(Message::KeyShortcut(ShortcutAction::FocusSearch))
+                }
+                keyboard::Key::Named(keyboard::key::Named::Space) if modifiers.command() => {
+                    Some(Message::KeyShortcut(ShortcutAction::TogglePlayPause))
+                }
+                keyboard::Key::Named(keyboard::key::Named::ArrowLeft) if modifiers.command() => {
+                    Some(Message::KeyShortcut(ShortcutAction::SeekRelative(-5_000)))
+                }
+                keyboard::Key::Named(keyboard::key::Named::ArrowRight) if modifiers.command() => {
+                    Some(Message::KeyShortcut(ShortcutAction::SeekRelative(5_000)))
+                }
+                _ => None,
+            }),
             core_events_subscription(self.event_tx.clone()),
             ui_commands_subscription(self.ui_cmd_rx.clone()),
         ];
