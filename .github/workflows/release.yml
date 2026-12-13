@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-and-release:
-    name: Build & Publish Release
+    name: Build & Publish Release (Linux + Windows)
     runs-on: [self-hosted, linux]
 
     steps:
@@ -27,7 +27,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Ensure Rust toolchain
+      - name: Ensure Rust toolchain & Windows target
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v cargo >/dev/null 2>&1; then
@@ -35,8 +35,27 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup target add x86_64-pc-windows-gnu
           rustc --version
           cargo --version
+
+      - name: Ensure mingw-w64 cross-compiler for Windows builds
+        run: |
+          if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+            echo "x86_64-w64-mingw32-gcc not found; attempting automatic install..."
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo -n apt-get update && sudo -n apt-get install -y mingw-w64
+            elif command -v pacman >/dev/null 2>&1; then
+              sudo -n pacman -S --noconfirm mingw-w64-gcc
+            elif command -v dnf >/dev/null 2>&1; then
+              sudo -n dnf install -y mingw64-gcc
+            fi
+          fi
+          if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+            echo "::error::mingw-w64 is required for Windows releases. Install it on the runner (e.g. 'sudo apt install -y mingw-w64' or 'sudo pacman -S mingw-w64-gcc')."
+            exit 1
+          fi
+          x86_64-w64-mingw32-gcc --version | head -n 1
 
       - name: Run workspace tests
         run: cargo test --workspace
@@ -44,33 +63,31 @@ jobs:
       - name: Build Linux release binary
         run: cargo build --release -p scpulse-app
 
-      - name: Package Linux artifacts
+      - name: Build Windows release binary (x86_64-pc-windows-gnu)
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: cargo build --release -p scpulse-app --target x86_64-pc-windows-gnu
+
+      - name: Package Linux & Windows release artifacts
         run: |
           rm -rf dist
           mkdir -p dist
+
+          # Linux artifacts
           cp target/release/scpulse dist/scpulse-linux-x86_64
           tar -C target/release -czf dist/scpulse-linux-x86_64.tar.gz scpulse
 
-      - name: Optional Windows cross-build (if mingw-w64 is installed)
-        run: |
-          if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
-            echo "mingw-w64 detected; building Windows release binary..."
-            if command -v rustup >/dev/null 2>&1; then
-              rustup target add x86_64-pc-windows-gnu || true
-            fi
-            CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
-              cargo build --release -p scpulse-app --target x86_64-pc-windows-gnu
-            cp target/x86_64-pc-windows-gnu/release/scpulse.exe dist/scpulse-windows-x86_64.exe
-            if command -v zip >/dev/null 2>&1; then
-              (cd target/x86_64-pc-windows-gnu/release && zip -9 "${GITHUB_WORKSPACE}/dist/scpulse-windows-x86_64.zip" scpulse.exe)
-            fi
-          else
-            echo "x86_64-w64-mingw32-gcc not found on runner; skipping Windows cross-build."
+          # Windows artifacts
+          cp target/x86_64-pc-windows-gnu/release/scpulse.exe dist/scpulse-windows-x86_64.exe
+          if command -v zip >/dev/null 2>&1; then
+            (cd target/x86_64-pc-windows-gnu/release && zip -9 "${GITHUB_WORKSPACE}/dist/scpulse-windows-x86_64.zip" scpulse.exe)
+          elif command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import zipfile; z = zipfile.ZipFile("dist/scpulse-windows-x86_64.zip", "w", zipfile.ZIP_DEFLATED); z.write("target/x86_64-pc-windows-gnu/release/scpulse.exe", "scpulse.exe"); z.close()'
           fi
 
-      - name: Generate SHA256 checksums
-        run: |
+          # Checksums
           (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
           cat dist/SHA256SUMS.txt
 
       - name: Prepare release metadata
@@ -80,11 +97,9 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             TITLE="SCPulse ${TAG}"
-            IS_ROLLING="false"
           else
             TAG="latest"
             TITLE="SCPulse Rolling (${SHORT_SHA})"
-            IS_ROLLING="true"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -f latest "${GITHUB_SHA}"
@@ -92,7 +107,6 @@ jobs:
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "title=${TITLE}" >> "${GITHUB_OUTPUT}"
-          echo "rolling=${IS_ROLLING}" >> "${GITHUB_OUTPUT}"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
