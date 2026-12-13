@@ -368,13 +368,21 @@ pub(super) fn build_releases_section(app: &ScPulseUi) -> Element<'_, Message> {
     let mut tiles = row![].spacing(12).width(Length::Fill);
     let shown = releases.len().min(5);
     for (idx, track) in releases.iter().take(shown).enumerate() {
-        let art = widgets::track_cover(
+        let art = container(widgets::track_cover(
             track.id,
             app.artwork_cache.get(&track.id),
-            Length::Fill,
+            Length::Fixed(108.0),
             Length::Fixed(108.0),
             12.0,
-        );
+        ))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .align_x(Alignment::Center);
 
         let card_body = column![
             art,
