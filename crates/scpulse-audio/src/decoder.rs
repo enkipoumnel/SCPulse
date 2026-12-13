@@ -145,7 +145,7 @@ impl SymphoniaStreamSource {
             let secs = start_ms / 1000;
             let frac = (start_ms % 1000) as f64 / 1000.0;
             let seek_res = format.seek(
-                SeekMode::Coarse,
+                SeekMode::Accurate,
                 SeekTo::Time {
                     time: Time::new(secs, frac),
                     track_id: Some(track_id),
@@ -194,21 +194,51 @@ impl SymphoniaStreamSource {
     }
 
     /// Fast-forwards non-seekable streams (such as progressive HTTP or raw concatenated HLS cache)
-    /// by discarding decoded packets until `target_ms` is reached.
+    /// by discarding decoded packets until `target_ms` from stream start is reached.
     pub fn skip_initial_ms(&mut self, target_ms: u64) {
-        if target_ms == 0 {
+        self.skip_delta_ms(target_ms, 0);
+    }
+
+    /// Fast-forwards `delta_ms` from the current stream start (whose absolute track timestamp is
+    /// `segment_start_ms`) by discarding decoded PCM packets. Used for sample-accurate seeking
+    /// inside an HLS segment (typically 0–10s, decoded in a few milliseconds in RAM) as well as
+    /// progressive streams (`segment_start_ms = 0`).
+    pub fn skip_delta_ms(&mut self, delta_ms: u64, segment_start_ms: u64) {
+        if delta_ms == 0 {
+            self.base_offset_ms
+                .store(segment_start_ms, Ordering::Relaxed);
+            self.position_ms.store(segment_start_ms, Ordering::Relaxed);
             return;
         }
         let mut skipped_frames: u64 = 0;
+
+        // Account for the initial packet already decoded during `from_media_source`
+        if self.sample_idx < self.samples.len() {
+            let ch = self.channels.max(1) as u64;
+            let sr = self.sample_rate.max(8_000) as u64;
+            let pkt_frames = ((self.samples.len() - self.sample_idx) as u64) / ch;
+            let pkt_ms = (pkt_frames * 1000) / sr;
+            if pkt_ms >= delta_ms {
+                self.base_offset_ms
+                    .store(segment_start_ms, Ordering::Relaxed);
+                self.position_ms.store(segment_start_ms, Ordering::Relaxed);
+                return;
+            }
+            skipped_frames = skipped_frames.saturating_add(pkt_frames);
+            self.samples.clear();
+            self.sample_idx = 0;
+        }
+
         loop {
             if self.cancel_flag.load(Ordering::Relaxed) {
                 return;
             }
             let sr = self.sample_rate.max(8_000) as u64;
             let skipped_ms = (skipped_frames * 1000) / sr;
-            if skipped_ms >= target_ms {
-                self.base_offset_ms.store(skipped_ms, Ordering::Relaxed);
-                self.position_ms.store(skipped_ms, Ordering::Relaxed);
+            if skipped_ms >= delta_ms {
+                let final_ms = segment_start_ms.saturating_add(skipped_ms);
+                self.base_offset_ms.store(final_ms, Ordering::Relaxed);
+                self.position_ms.store(final_ms, Ordering::Relaxed);
                 return;
             }
             if !self.decode_next_packet() {
@@ -218,11 +248,11 @@ impl SymphoniaStreamSource {
             let sr = self.sample_rate.max(8_000) as u64;
             let pkt_frames = (self.samples.len() as u64) / ch;
             let after_pkt_ms = (skipped_frames.saturating_add(pkt_frames) * 1000) / sr;
-            if after_pkt_ms >= target_ms {
-                // Keep this packet so playback starts at `skipped_ms` (its actual start timestamp)
-                let start_ms = (skipped_frames * 1000) / sr;
-                self.base_offset_ms.store(start_ms, Ordering::Relaxed);
-                self.position_ms.store(start_ms, Ordering::Relaxed);
+            if after_pkt_ms >= delta_ms {
+                // Keep this packet so playback starts at its exact timestamp
+                let final_ms = segment_start_ms.saturating_add((skipped_frames * 1000) / sr);
+                self.base_offset_ms.store(final_ms, Ordering::Relaxed);
+                self.position_ms.store(final_ms, Ordering::Relaxed);
                 return;
             }
             skipped_frames = skipped_frames.saturating_add(pkt_frames);

@@ -10,7 +10,7 @@ use scpulse_sc::{
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, Notify};
 use tracing::{info, warn};
 
@@ -98,6 +98,7 @@ pub struct CoreController {
     repeat: RepeatMode,
     consecutive_errors: u8,
     playback_gen: u64,
+    last_seek_at: Option<Instant>,
     rng_seed: u64,
     cmd_rx: mpsc::UnboundedReceiver<PlayerCommand>,
     bg_tx: mpsc::UnboundedSender<BgResult>,
@@ -175,6 +176,7 @@ impl CoreController {
             repeat: RepeatMode::Off,
             consecutive_errors: 0,
             playback_gen: 0,
+            last_seek_at: None,
             rng_seed,
             cmd_rx,
             bg_tx,
@@ -216,9 +218,14 @@ impl CoreController {
                     self.on_track_finished().await;
                 }
                 _ = pos_sync_tick.tick(), if self.status == PlaybackStatus::Playing => {
-                    if let Some(audio) = &self.audio {
-                        let real_ms = audio.telemetry().position_ms.load(Ordering::Relaxed);
-                        let _ = self.event_tx.send(CoreEvent::PositionSync(real_ms));
+                    let recently_seeked = self
+                        .last_seek_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(450));
+                    if !recently_seeked {
+                        if let Some(audio) = &self.audio {
+                            let real_ms = audio.telemetry().position_ms.load(Ordering::Relaxed);
+                            let _ = self.event_tx.send(CoreEvent::PositionSync(real_ms));
+                        }
                     }
                 }
             }
@@ -319,6 +326,7 @@ impl CoreController {
                 }
             }
             PlayerCommand::Seek(target_ms) => {
+                self.last_seek_at = Some(Instant::now());
                 if let Some(audio) = &self.audio {
                     audio.seek(target_ms);
                     audio

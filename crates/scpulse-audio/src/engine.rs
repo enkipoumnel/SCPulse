@@ -356,7 +356,7 @@ impl AudioEngine {
                                 match SymphoniaStreamSource::try_new(
                                     reader,
                                     &mime_type,
-                                    base_offset_ms,
+                                    base_offset_ms.clone(),
                                     position_ms.clone(),
                                     cancel_flag.clone(),
                                     track_finished.clone(),
@@ -365,6 +365,18 @@ impl AudioEngine {
                                     Ok(mut source) => {
                                         if is_progressive && target_ms > 0 {
                                             source.skip_initial_ms(target_ms);
+                                        } else if !is_progressive && target_ms > 0 {
+                                            // HLS jumped to the nearest segment boundary `seg_start_ms <= target_ms`;
+                                            // discard the intra-segment remainder so playback & progress bar land
+                                            // on the exact requested second without jumping backward!
+                                            let seg_start_ms =
+                                                base_offset_ms.load(Ordering::Relaxed);
+                                            if target_ms > seg_start_ms {
+                                                source.skip_delta_ms(
+                                                    target_ms - seg_start_ms,
+                                                    seg_start_ms,
+                                                );
+                                            }
                                         }
                                         state.attach_sink(source, cancel_flag, was_paused);
                                     }
