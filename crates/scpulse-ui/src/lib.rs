@@ -800,3 +800,140 @@ pub fn run_gui(args: GuiLaunchArgs) -> Result<(), iced::Error> {
             ScPulseUi::boot(launch)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(id: u64, title: &str, artist: &str) -> Track {
+        Track {
+            id,
+            urn: None,
+            title: title.to_string(),
+            artist: artist.to_string(),
+            artist_id: id * 10,
+            duration_ms: 180_000,
+            artwork_url: None,
+            waveform_url: None,
+            permalink_url: format!("https://soundcloud.com/test/{id}"),
+            genre: None,
+            streamable: true,
+            liked: false,
+            playback_count: None,
+            likes_count: None,
+            track_authorization: None,
+            transcodings: Vec::new(),
+        }
+    }
+
+    fn make_test_ui() -> (
+        ScPulseUi,
+        mpsc::UnboundedReceiver<PlayerCommand>,
+        std::path::PathBuf,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "scpulse-ui-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = LocalDb::open_at(dir.join("test.redb"), dir.clone()).unwrap();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, _) = broadcast::channel(16);
+        let (_ui_tx, ui_cmd_rx) = mpsc::unbounded_channel();
+
+        let (ui, _task) = ScPulseUi::boot(GuiLaunchArgs {
+            db,
+            config: AppConfig::default(),
+            username: Some("tester".into()),
+            liked_tracks: vec![
+                sample_track(1, "Velvet Arithmetic", "Juno Arkwright"),
+                sample_track(2, "hollow", "mirai"),
+            ],
+            playlists: Vec::new(),
+            history_tracks: Vec::new(),
+            output_devices: Vec::new(),
+            cache_size_bytes: 0,
+            cmd_tx,
+            event_tx,
+            ui_cmd_rx,
+            start_minimized: true,
+        });
+        (ui, cmd_rx, dir)
+    }
+
+    #[test]
+    fn search_routes_urls_and_queries_correctly() {
+        let (mut ui, mut rx, dir) = make_test_ui();
+
+        let _ = ui.update(Message::SearchQueryChanged(
+            "https://soundcloud.com/artist/track".into(),
+        ));
+        let _ = ui.update(Message::SubmitSearch);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            PlayerCommand::ResolveUrl(ref u) if u == "https://soundcloud.com/artist/track"
+        ));
+
+        let _ = ui.update(Message::SearchQueryChanged("ambient".into()));
+        let _ = ui.update(Message::SubmitSearch);
+        assert_eq!(ui.active_tab, ActiveTab::Search);
+        assert_eq!(ui.last_search_query, "ambient");
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            PlayerCommand::Search(ref q) if q == "ambient"
+        ));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn queue_and_playback_controls_update_state() {
+        let (mut ui, mut rx, dir) = make_test_ui();
+
+        let _ = ui.update(Message::PlayFeedTrack(1));
+        assert_eq!(ui.active_queue.len(), 2);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            PlayerCommand::PlayQueue { start_index: 1, .. }
+        ));
+
+        let _ = ui.update(Message::SeekToMs(42_000));
+        assert_eq!(ui.display_position_ms, 42_000);
+        assert!(matches!(rx.try_recv().unwrap(), PlayerCommand::Seek(42_000)));
+
+        let _ = ui.update(Message::CycleRepeat);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            PlayerCommand::SetRepeat(RepeatMode::All)
+        ));
+
+        let _ = ui.update(Message::ToggleFullscreenPlayer);
+        assert!(ui.fullscreen_player);
+        let _ = ui.update(Message::SelectTab(ActiveTab::Likes));
+        assert!(!ui.fullscreen_player);
+        assert_eq!(ui.active_tab, ActiveTab::Likes);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn home_featured_falls_back_from_stream_to_likes() {
+        let (mut ui, _rx, dir) = make_test_ui();
+        assert_eq!(ui.home_featured_tracks().len(), 2);
+        assert_eq!(ui.home_featured_tracks()[0].id, 1);
+
+        ui.handle_core_event(CoreEvent::StreamFeedUpdated(vec![sample_track(
+            99,
+            "afterglow",
+            "velnt",
+        )]));
+        assert_eq!(ui.home_featured_tracks().len(), 1);
+        assert_eq!(ui.home_featured_tracks()[0].id, 99);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

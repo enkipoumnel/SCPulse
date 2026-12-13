@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    name: Build & Publish Release
+    runs-on: [self-hosted, linux]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build Linux release binary
+        run: cargo build --release -p scpulse-app
+
+      - name: Package Linux artifacts
+        run: |
+          rm -rf dist
+          mkdir -p dist
+          cp target/release/scpulse dist/scpulse-linux-x86_64
+          tar -C target/release -czf dist/scpulse-linux-x86_64.tar.gz scpulse
+
+      - name: Optional Windows cross-build (if mingw-w64 is installed)
+        run: |
+          if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+            echo "mingw-w64 detected; building Windows release binary..."
+            if command -v rustup >/dev/null 2>&1; then
+              rustup target add x86_64-pc-windows-gnu || true
+            fi
+            CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+              cargo build --release -p scpulse-app --target x86_64-pc-windows-gnu
+            cp target/x86_64-pc-windows-gnu/release/scpulse.exe dist/scpulse-windows-x86_64.exe
+            if command -v zip >/dev/null 2>&1; then
+              (cd target/x86_64-pc-windows-gnu/release && zip -9 "${GITHUB_WORKSPACE}/dist/scpulse-windows-x86_64.zip" scpulse.exe)
+            fi
+          else
+            echo "x86_64-w64-mingw32-gcc not found on runner; skipping Windows cross-build."
+          fi
+
+      - name: Generate SHA256 checksums
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Prepare release metadata
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="SCPulse ${TAG}"
+            IS_ROLLING="false"
+          else
+            TAG="latest"
+            TITLE="SCPulse Rolling (${SHORT_SHA})"
+            IS_ROLLING="true"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${GITHUB_SHA}"
+            git push -f origin refs/tags/latest
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "title=${TITLE}" >> "${GITHUB_OUTPUT}"
+          echo "rolling=${IS_ROLLING}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/*

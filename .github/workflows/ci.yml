@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["latest"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Build & Test (Linux)
+    runs-on: [self-hosted, linux]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Check workspace compilation
+        run: cargo check --workspace --all-targets
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace -- --nocapture
