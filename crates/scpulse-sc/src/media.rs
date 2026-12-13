@@ -1,5 +1,7 @@
 use scpulse_core::lyrics::{downsample_waveform, normalize_track_query, parse_lrc, LyricsState};
 use serde::Deserialize;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Shared HTTP client type for artwork, waveform and lyrics requests.
@@ -27,8 +29,9 @@ struct LrcLibResponse {
 
 pub fn build_media_http_client(proxy_url: Option<&str>) -> MediaHttpClient {
     let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .user_agent("SCPulse/0.1 (https://github.com/enkipoumnel/SCPulse)");
+        .timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(6)
+        .user_agent(crate::USER_AGENT);
 
     if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
         if let Ok(p) = reqwest::Proxy::all(proxy.trim()) {
@@ -39,17 +42,54 @@ pub fn build_media_http_client(proxy_url: Option<&str>) -> MediaHttpClient {
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Downloads raw artwork bytes (max 4 MiB).
-pub async fn fetch_artwork_bytes(client: MediaHttpClient, url: String) -> Option<bytes::Bytes> {
-    let resp = client.get(&url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+fn artwork_cache_dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+        let dir = base.join("SCPulse").join("artwork_cache");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    })
+    .as_ref()
+}
+
+/// Loads artwork bytes from local disk cache first, or downloads from SoundCloud CDN with retry
+/// and persists to disk so covers never disappear on transient DPI/network hiccups (max 4 MiB).
+pub async fn fetch_artwork_bytes(
+    client: MediaHttpClient,
+    track_id: u64,
+    url: String,
+) -> Option<bytes::Bytes> {
+    let cache_path = artwork_cache_dir().map(|d| d.join(format!("art_{track_id}.img")));
+
+    if let Some(ref path) = cache_path {
+        if let Ok(cached) = tokio::fs::read(path).await {
+            if !cached.is_empty() && cached.len() <= 4 * 1024 * 1024 {
+                return Some(bytes::Bytes::from(cached));
+            }
+        }
     }
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
-        return None;
+
+    for attempt in 0..2 {
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(bytes) = resp.bytes().await {
+                    if !bytes.is_empty() && bytes.len() <= 4 * 1024 * 1024 {
+                        if let Some(ref path) = cache_path {
+                            let _ = tokio::fs::write(path, &bytes).await;
+                        }
+                        return Some(bytes);
+                    }
+                }
+            }
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
     }
-    Some(bytes)
+    None
 }
 
 pub async fn fetch_waveform(

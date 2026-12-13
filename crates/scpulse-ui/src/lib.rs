@@ -19,8 +19,8 @@ use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 use tracing::info;
 
-const MAX_ARTWORK_CACHE: usize = 100;
-const MAX_WAVEFORM_CACHE: usize = 150;
+const MAX_ARTWORK_CACHE: usize = 600;
+const MAX_WAVEFORM_CACHE: usize = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BannerAction {
@@ -356,7 +356,7 @@ impl ScPulseUi {
                     let client = self.media_http.clone();
                     tasks.push(Task::perform(
                         async move {
-                            media::fetch_artwork_bytes(client, url)
+                            media::fetch_artwork_bytes(client, id, url)
                                 .await
                                 .map(image::Handle::from_bytes)
                         },

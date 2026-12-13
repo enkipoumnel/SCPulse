@@ -131,6 +131,9 @@ impl ScPulseUi {
                         }
                     }
                     self.artwork_cache.insert(id, handle);
+                } else {
+                    // Allow retry on next tab switch / view refresh instead of locking out forever
+                    self.artwork_requested.remove(&id);
                 }
                 Task::none()
             }
