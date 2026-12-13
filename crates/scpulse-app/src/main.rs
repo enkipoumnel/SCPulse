@@ -39,6 +39,9 @@ fn main() -> Result<()> {
 }
 
 fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Result<()> {
+    if !start_minimized && scpulse_os::focus_existing_instance() {
+        return Ok(());
+    }
     let db = LocalDb::open_default()?;
     let config = db.load_config();
     let cached_profile = db.load_profile();

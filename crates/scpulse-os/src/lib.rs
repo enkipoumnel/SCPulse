@@ -23,7 +23,7 @@ mod platform {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
         PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, MSG, WM_APP, WM_COMMAND,
         WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
     };
@@ -68,6 +68,22 @@ mod platform {
         fn drop(&mut self) {
             self.shutdown();
         }
+    }
+
+    /// If another SCPulse instance is already running (e.g. hidden in System Tray / Game Mode),
+    /// asks it to reopen & focus its window and returns `true` so the new process can exit cleanly.
+    pub fn focus_existing_instance() -> bool {
+        let class_name = to_wide("SCPulseHostClass");
+        // SAFETY: `class_name` is a valid NUL-terminated UTF-16 string; `FindWindowW` and
+        // `PostMessageW` are thread-safe Win32 calls.
+        unsafe {
+            let existing = FindWindowW(class_name.as_ptr(), null());
+            if !existing.is_null() {
+                PostMessageW(existing, WM_COMMAND, tray::MENU_OPEN_UI, 0);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn spawn_os_integrations(
@@ -369,6 +385,22 @@ mod platform {
         pub fn shutdown(&self) {}
     }
 
+    /// If another SCPulse instance is already running (e.g. hidden in System Tray / Game Mode),
+    /// asks it to reopen & focus its window and returns `true` so the new process can exit cleanly.
+    pub fn focus_existing_instance() -> bool {
+        let class_name = to_wide("SCPulseHostClass");
+        // SAFETY: `class_name` is a valid NUL-terminated UTF-16 string; `FindWindowW` and
+        // `PostMessageW` are thread-safe Win32 calls.
+        unsafe {
+            let existing = FindWindowW(class_name.as_ptr(), null());
+            if !existing.is_null() {
+                PostMessageW(existing, WM_COMMAND, tray::MENU_OPEN_UI, 0);
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn spawn_os_integrations(
         config: AppConfig,
         _cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
@@ -384,9 +416,13 @@ mod platform {
         );
         OsIntegrationGuard
     }
+
+    pub fn focus_existing_instance() -> bool {
+        false
+    }
 }
 
-pub use platform::{spawn_os_integrations, OsIntegrationGuard};
+pub use platform::{focus_existing_instance, spawn_os_integrations, OsIntegrationGuard};
 
 /// NUL-terminated UTF-16 buffer for Win32 wide-string APIs.
 #[cfg(windows)]
