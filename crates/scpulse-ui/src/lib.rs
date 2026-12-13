@@ -257,21 +257,44 @@ impl ScPulseUi {
                 Task::none()
             }
             Message::WindowCloseRequested(id) => {
-                if self.config.game_mode_destroy_ui_on_close {
-                    self.main_window = None;
-                    info!("Entered Game Mode (UI window destroyed; click Tray icon to reopen)");
-                    window::close(id)
-                } else {
+                #[cfg(windows)]
+                {
+                    if self.config.game_mode_destroy_ui_on_close {
+                        self.main_window = None;
+                        info!("Entered Game Mode (UI window destroyed; click Tray icon to reopen)");
+                        window::close(id)
+                    } else {
+                        let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
+                        iced::exit()
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = id;
                     let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
                     iced::exit()
                 }
             }
             Message::EnterGameMode => {
-                if let Some(id) = self.main_window.take() {
-                    info!("Entered Game Mode (UI window destroyed; 0% GPU)");
-                    window::close(id)
-                } else {
-                    Task::none()
+                #[cfg(windows)]
+                {
+                    if let Some(id) = self.main_window.take() {
+                        info!("Entered Game Mode (UI window destroyed; 0% GPU)");
+                        window::close(id)
+                    } else {
+                        Task::none()
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    if let Some(id) = self.main_window {
+                        info!("Entered Game Mode (window minimized on Linux)");
+                        self.status_banner =
+                            Some("Game Mode: окно свёрнуто для экономии ресурсов.".into());
+                        window::minimize(id, true)
+                    } else {
+                        Task::none()
+                    }
                 }
             }
             Message::UiCommand(UiWindowCommand::OpenOrFocus) => {

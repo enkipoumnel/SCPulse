@@ -1,7 +1,8 @@
 use crate::theme;
 use crate::Message;
-use iced::widget::{button, container, horizontal_space, row, text};
+use iced::widget::{button, container, horizontal_space, row, svg};
 use iced::{Alignment, Background, Border, Color, Element, Length};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
 pub enum IconKind {
@@ -30,9 +31,102 @@ pub enum IconKind {
     Close,
     ChevronRight,
     Sliders,
+    MusicNote,
 }
 
-/// Crisp lavender soundwave equalizer logo built from native rounded quads (100% reliable on tiny-skia).
+fn svg_handle(kind: IconKind) -> svg::Handle {
+    macro_rules! cached_svg {
+        ($bytes:expr) => {{
+            static HANDLE: OnceLock<svg::Handle> = OnceLock::new();
+            HANDLE
+                .get_or_init(|| svg::Handle::from_memory($bytes.as_bytes()))
+                .clone()
+        }};
+    }
+
+    match kind {
+        IconKind::Home => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>"##
+        ),
+        IconKind::Stream => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h11"/><path d="M4 18h8"/><path d="M16 15l5 3-5 3z" fill="#ffffff" stroke="none"/></svg>"##
+        ),
+        IconKind::Heart => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>"##
+        ),
+        IconKind::HeartFilled => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>"##
+        ),
+        IconKind::Playlists => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12"/><path d="M3 12h10"/><path d="M3 18h7"/><path d="M18 16V7l4-1"/><circle cx="16" cy="17" r="2.2" fill="#ffffff" stroke="none"/></svg>"##
+        ),
+        IconKind::History => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>"##
+        ),
+        IconKind::Search => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>"##
+        ),
+        IconKind::Cache => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>"##
+        ),
+        IconKind::Settings => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"##
+        ),
+        IconKind::Queue => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg>"##
+        ),
+        IconKind::Play => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff"><path d="M6.5 4.5a1.2 1.2 0 0 1 1.8-1.04l12 7.5a1.2 1.2 0 0 1 0 2.08l-12 7.5A1.2 1.2 0 0 1 6.5 19.5V4.5z"/></svg>"##
+        ),
+        IconKind::Pause => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff"><rect x="5.5" y="4" width="4.5" height="16" rx="1.5"/><rect x="14" y="4" width="4.5" height="16" rx="1.5"/></svg>"##
+        ),
+        IconKind::Prev => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff"><rect x="4" y="5" width="2.6" height="14" rx="1.2"/><path d="M19 5.5a1 1 0 0 0-1.55-.83l-9.2 6.5a1 1 0 0 0 0 1.66l9.2 6.5A1 1 0 0 0 19 18.5v-13z"/></svg>"##
+        ),
+        IconKind::Next => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff"><path d="M5 5.5a1 1 0 0 1 1.55-.83l9.2 6.5a1 1 0 0 1 0 1.66l-9.2 6.5A1 1 0 0 1 5 18.5v-13z"/><rect x="17.4" y="5" width="2.6" height="14" rx="1.2"/></svg>"##
+        ),
+        IconKind::Shuffle => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 4 3 3-3 3"/><path d="m18 14 3 3-3 3"/><path d="M3 7h4.5c2 0 3.2 1.2 4.5 3.5S14.5 17 17 17h4"/><path d="M3 17h4.5c1.5 0 2.5-.6 3.5-2"/><path d="M14.5 8.5c.8-1 1.7-1.5 2.5-1.5h4"/></svg>"##
+        ),
+        IconKind::Repeat => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>"##
+        ),
+        IconKind::Volume => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="#ffffff"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9.5 9.5 0 0 1 0 13"/></svg>"##
+        ),
+        IconKind::Expand => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3 14 10"/><path d="M3 21 10 14"/></svg>"##
+        ),
+        IconKind::Collapse => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/></svg>"##
+        ),
+        IconKind::Plus => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>"##
+        ),
+        IconKind::GameMode => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="5"/><path d="M6 12h4"/><path d="M8 10v4"/><circle cx="15.5" cy="11" r="1" fill="#ffffff" stroke="none"/><circle cx="18" cy="13" r="1" fill="#ffffff" stroke="none"/></svg>"##
+        ),
+        IconKind::Sync => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-15.5-6.3L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 15.5 6.3L21 16"/><path d="M21 21v-5h-5"/></svg>"##
+        ),
+        IconKind::Close => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"##
+        ),
+        IconKind::ChevronRight => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>"##
+        ),
+        IconKind::Sliders => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/><circle cx="9" cy="6" r="2" fill="#ffffff"/><circle cx="15" cy="12" r="2" fill="#ffffff"/><circle cx="11" cy="18" r="2" fill="#ffffff"/></svg>"##
+        ),
+        IconKind::MusicNote => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5" fill="#ffffff" stroke="none"/><circle cx="17.5" cy="16" r="2.5" fill="#ffffff" stroke="none"/></svg>"##
+        ),
+    }
+}
+
+/// Crisp lavender soundwave equalizer logo built from native rounded quads.
 pub fn brand_logo<'a>() -> Element<'a, Message> {
     let heights = [7.0, 13.0, 20.0, 14.0, 22.0, 12.0, 7.0];
     let mut bars = row![].spacing(2.5).align_y(Alignment::Center);
@@ -62,64 +156,33 @@ pub fn brand_logo<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// Crisp geometric/text icons rendered via cosmic-text (no Canvas clipping bugs, no tofu boxes).
+/// Razor-sharp anti-aliased inline SVG icons (zero tofu boxes on Linux & Windows).
 pub fn icon<'a>(kind: IconKind, size: f32, color: Color) -> Element<'a, Message> {
-    let glyph = match kind {
-        IconKind::Home => "⌂",
-        IconKind::Stream => "≡",
-        IconKind::Heart => "♡",
-        IconKind::HeartFilled => "♥",
-        IconKind::Playlists => "♪",
-        IconKind::History => "↺",
-        IconKind::Search => "⌕",
-        IconKind::Cache => "↓",
-        IconKind::Settings => "⚙",
-        IconKind::Queue => "☰",
-        IconKind::Play => "▶",
-        IconKind::Pause => "❚❚",
-        IconKind::Prev => "‹‹",
-        IconKind::Next => "››",
-        IconKind::Shuffle => "⇄",
-        IconKind::Repeat => "↻",
-        IconKind::Volume => "♪",
-        IconKind::Expand => "↗",
-        IconKind::Collapse => "↙",
-        IconKind::Plus => "+",
-        IconKind::GameMode => "◈",
-        IconKind::Sync => "↻",
-        IconKind::Close => "✕",
-        IconKind::ChevronRight => "›",
-        IconKind::Sliders => "≡",
-    };
-
-    let text_size = match kind {
-        IconKind::Pause => (size * 0.78).max(10.0),
-        IconKind::Prev | IconKind::Next => (size * 0.95).max(11.0),
-        IconKind::Play => (size * 0.92).max(11.0),
-        _ => (size * 1.05).max(12.0),
-    };
-
-    container(text(glyph).size(text_size).color(color))
-        .width(Length::Fixed(size + 4.0))
-        .height(Length::Fixed(size + 4.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
+    svg(svg_handle(kind))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_theme, _status| svg::Style { color: Some(color) })
         .into()
 }
 
-/// Rich gradient square artwork tile built from native tiny-skia linear gradients.
-pub fn track_cover<'a>(seed: u64, width: Length, height: Length, radius: f32) -> Element<'a, Message> {
+/// Rich gradient square artwork tile with embedded SVG music note.
+pub fn track_cover<'a>(
+    seed: u64,
+    width: Length,
+    height: Length,
+    radius: f32,
+) -> Element<'a, Message> {
     let note_size = match height {
-        Length::Fixed(h) if h >= 140.0 => 42.0,
-        Length::Fixed(h) if h >= 70.0 => 24.0,
-        Length::Fixed(h) if h >= 40.0 => 16.0,
-        _ => 12.0,
+        Length::Fixed(h) if h >= 140.0 => 46.0,
+        Length::Fixed(h) if h >= 70.0 => 28.0,
+        Length::Fixed(h) if h >= 40.0 => 18.0,
+        _ => 14.0,
     };
-    container(
-        text("♪")
-            .size(note_size)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.32)),
-    )
+    container(icon(
+        IconKind::MusicNote,
+        note_size,
+        Color::from_rgba(1.0, 1.0, 1.0, 0.34),
+    ))
     .width(width)
     .height(height)
     .align_x(Alignment::Center)
@@ -128,7 +191,7 @@ pub fn track_cover<'a>(seed: u64, width: Length, height: Length, radius: f32) ->
     .into()
 }
 
-/// Pure native rounded-quad audio waveform visualizer (zero Canvas artifacts, 100% crisp!).
+/// Pure native rounded-quad audio waveform visualizer.
 pub fn waveform<'a>(
     seed: u64,
     progress: f32,
