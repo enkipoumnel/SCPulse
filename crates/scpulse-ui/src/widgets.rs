@@ -200,28 +200,18 @@ pub fn track_cover<'a, M: 'a>(
             .width(width)
             .height(height)
             .content_fit(ContentFit::Cover);
-        if is_large {
-            return container(img)
-                .width(width)
-                .height(height)
-                .clip(true)
-                .style(move |_| container::Style {
-                    border: Border {
-                        color: theme::BORDER_CARD,
-                        width: 1.0,
-                        radius: radius.into(),
-                    },
-                    ..Default::default()
-                })
-                .into();
-        }
-        // Fast path for small 38-44px list thumbnails: skip expensive tiny-skia offscreen clip mask!
+        // Never use `.clip(true)` inside `scrollable` (in iced_wgpu 0.13 it resets the scissor rect
+        // and lets images bleed over sibling bars like the bottom player bar!).
         return container(img)
             .width(width)
             .height(height)
             .style(move |_| container::Style {
                 border: Border {
-                    color: theme::BORDER_SUBTLE,
+                    color: if is_large {
+                        theme::BORDER_CARD
+                    } else {
+                        theme::BORDER_SUBTLE
+                    },
                     width: 1.0,
                     radius: 0.0.into(),
                 },
@@ -382,14 +372,19 @@ where
                 unplayed_color
             };
 
+            let bar_rect = Rectangle {
+                x,
+                y,
+                width: bar_w,
+                height: bar_h,
+            };
+            let Some(clipped) = bar_rect.intersection(viewport) else {
+                continue;
+            };
+
             renderer.fill_quad(
                 Quad {
-                    bounds: Rectangle {
-                        x,
-                        y,
-                        width: bar_w,
-                        height: bar_h,
-                    },
+                    bounds: clipped,
                     border: Border {
                         radius: 1.5.into(),
                         ..Default::default()
