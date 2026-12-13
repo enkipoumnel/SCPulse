@@ -3,7 +3,7 @@ use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, slider, stack, text, text_input,
+    button, column, container, horizontal_space, row, scrollable, text, text_input,
 };
 use iced::{Alignment, Element, Length};
 use scpulse_core::{PlaybackStatus, Track};
@@ -112,35 +112,32 @@ pub(super) fn build_waveform_track_row<'a>(
             .align_y(Alignment::Center)
     } else {
         let real_wf = app.waveform_cache.get(&track.id).map(|v| v.as_slice());
-        let bars = if app.window_width < 1040.0 { 44 } else { 64 };
-        let wave_visual = widgets::waveform(
-            track.id,
-            real_wf,
-            progress,
-            is_current,
-            is_playing_this,
-            app.anim_phase,
-            bars,
-            30.0,
-        );
+        let bars = if app.window_width < 1040.0 { 48 } else { 96 };
         let wave: Element<'_, Message> = if is_current && track.duration_ms > 0 {
-            let active_pos_ms = app
-                .seek_preview_ms
-                .unwrap_or(app.display_position_ms)
-                .min(track.duration_ms);
-            let scrub = slider(
-                0.0..=(track.duration_ms as f32),
-                active_pos_ms as f32,
+            widgets::interactive_waveform(
+                track.id,
+                real_wf,
+                progress,
+                true,
+                is_playing_this,
+                app.anim_phase,
+                bars,
+                30.0,
+                track.duration_ms,
                 Message::SeekDragging,
+                Message::SeekCommit,
             )
-            .on_release(Message::SeekCommit)
-            .step(1000.0_f32)
-            .width(Length::Fill)
-            .height(30.0)
-            .style(theme::transparent_seek_slider);
-            stack![wave_visual, scrub].width(Length::Fill).into()
         } else {
-            wave_visual
+            widgets::waveform(
+                track.id,
+                real_wf,
+                progress,
+                is_current,
+                is_playing_this,
+                app.anim_phase,
+                bars,
+                30.0,
+            )
         };
         row![cover, play_btn, meta, wave, duration, heart_btn]
             .spacing(12)

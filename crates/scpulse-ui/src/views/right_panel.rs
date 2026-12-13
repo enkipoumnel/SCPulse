@@ -3,7 +3,7 @@ use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, slider, stack, text,
+    button, column, container, horizontal_space, row, scrollable, text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use scpulse_core::lyrics::LyricsState;
@@ -91,30 +91,31 @@ pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
         16.0,
     );
 
-    let wave_visual = widgets::waveform(
-        seed,
-        real_wf,
-        progress,
-        app.snapshot.current_track.is_some(),
-        is_playing,
-        app.anim_phase,
-        42,
-        26.0,
-    );
     let interactive_wave: Element<'_, Message> = if duration_ms > 0 {
-        let scrub = slider(
-            0.0..=(duration_ms as f32),
-            active_pos_ms as f32,
+        widgets::interactive_waveform(
+            seed,
+            real_wf,
+            progress,
+            app.snapshot.current_track.is_some(),
+            is_playing,
+            app.anim_phase,
+            42,
+            26.0,
+            duration_ms,
             Message::SeekDragging,
+            Message::SeekCommit,
         )
-        .on_release(Message::SeekCommit)
-        .step(1000.0_f32)
-        .width(Length::Fill)
-        .height(26.0)
-        .style(theme::transparent_seek_slider);
-        stack![wave_visual, scrub].width(Length::Fill).into()
     } else {
-        wave_visual
+        widgets::waveform(
+            seed,
+            real_wf,
+            progress,
+            app.snapshot.current_track.is_some(),
+            is_playing,
+            app.anim_phase,
+            42,
+            26.0,
+        )
     };
 
     let wave_row = row![

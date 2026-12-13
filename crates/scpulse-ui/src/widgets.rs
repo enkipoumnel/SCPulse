@@ -242,7 +242,7 @@ pub fn track_cover<'a, M: 'a>(
 /// Slim, crisp vertical SoundCloud-style audio waveform rendered in a SINGLE zero-allocation
 /// custom `iced::advanced::Widget` with viewport culling (~50x faster on tiny-skia CPU renderer!).
 #[allow(clippy::too_many_arguments)]
-pub fn waveform<'a, M: 'a>(
+pub fn waveform<'a, M: Clone + 'a>(
     seed: u64,
     real_samples: Option<&'a [f32]>,
     progress: f32,
@@ -259,12 +259,16 @@ pub fn waveform<'a, M: 'a>(
         is_active,
         is_playing,
         anim_phase,
-        bar_count: bar_count.clamp(20, 96),
+        bar_count: bar_count.clamp(20, 140),
         height,
+        seek: None,
     })
 }
 
-struct WaveformWidget<'a> {
+/// Interactive SoundCloud-style waveform: maps pointer clicks & drags 1:1 to the exact rendered
+/// bar span (`start_x..start_x + total_w`) and displays a crisp hand/finger cursor (`Pointer`).
+#[allow(clippy::too_many_arguments)]
+pub fn interactive_waveform<'a, M: Clone + 'a>(
     seed: u64,
     real_samples: Option<&'a [f32]>,
     progress: f32,
@@ -273,12 +277,76 @@ struct WaveformWidget<'a> {
     anim_phase: f32,
     bar_count: usize,
     height: f32,
+    duration_ms: u64,
+    on_drag: fn(f32) -> M,
+    on_commit: M,
+) -> Element<'a, M> {
+    Element::new(WaveformWidget {
+        seed,
+        real_samples,
+        progress: progress.clamp(0.0, 1.0),
+        is_active,
+        is_playing,
+        anim_phase,
+        bar_count: bar_count.clamp(20, 140),
+        height,
+        seek: (duration_ms > 0).then_some(WaveformSeek {
+            duration_ms: duration_ms as f32,
+            on_drag,
+            on_commit,
+        }),
+    })
 }
 
-impl<'a, Message, Theme, Renderer> Widget<Message, Theme, Renderer> for WaveformWidget<'a>
+struct WaveformSeek<M> {
+    duration_ms: f32,
+    on_drag: fn(f32) -> M,
+    on_commit: M,
+}
+
+#[derive(Default)]
+struct DragState {
+    dragging: bool,
+}
+
+struct WaveformWidget<'a, M> {
+    seed: u64,
+    real_samples: Option<&'a [f32]>,
+    progress: f32,
+    is_active: bool,
+    is_playing: bool,
+    anim_phase: f32,
+    bar_count: usize,
+    height: f32,
+    seek: Option<WaveformSeek<M>>,
+}
+
+impl<'a, M> WaveformWidget<'a, M> {
+    fn bar_span(&self, bounds: Rectangle) -> (usize, f32, f32, f32, f32) {
+        let bar_w = 2.5f32;
+        let gap = 2.0f32;
+        let step = bar_w + gap;
+        let max_fit = ((bounds.width + gap) / step).floor().max(1.0) as usize;
+        let draw_n = self.bar_count.min(max_fit);
+        let total_w = (draw_n as f32) * step - gap;
+        let start_x = bounds.x + ((bounds.width - total_w) * 0.5).max(0.0);
+        (draw_n, bar_w, step, total_w, start_x)
+    }
+}
+
+impl<'a, Message: Clone, Theme, Renderer> Widget<Message, Theme, Renderer>
+    for WaveformWidget<'a, Message>
 where
     Renderer: iced::advanced::Renderer,
 {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<DragState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(DragState::default())
+    }
+
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fixed(self.height))
     }
@@ -291,6 +359,72 @@ where
     ) -> layout::Node {
         let size = limits.resolve(Length::Fill, Length::Fixed(self.height), Size::ZERO);
         layout::Node::new(size)
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut widget::Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) -> event::Status {
+        let Some(seek) = &self.seek else {
+            return event::Status::Ignored;
+        };
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_mut::<DragState>();
+        let (_, _, _, total_w, start_x) = self.bar_span(bounds);
+
+        let ratio_for = |pos_x: f32| -> f32 { ((pos_x - start_x) / total_w.max(1.0)).clamp(0.0, 1.0) };
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    let abs_x = bounds.x + pos.x;
+                    state.dragging = true;
+                    shell.publish((seek.on_drag)(ratio_for(abs_x) * seek.duration_ms));
+                    return event::Status::Captured;
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.dragging {
+                    if let Some(pos) = cursor.position() {
+                        shell.publish((seek.on_drag)(ratio_for(pos.x) * seek.duration_ms));
+                        return event::Status::Captured;
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.dragging {
+                    state.dragging = false;
+                    shell.publish(seek.on_commit.clone());
+                    return event::Status::Captured;
+                }
+            }
+            _ => {}
+        }
+        event::Status::Ignored
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &widget::Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if self.seek.is_some() {
+            let state = tree.state.downcast_ref::<DragState>();
+            if state.dragging || cursor.is_over(layout.bounds()) {
+                return mouse::Interaction::Pointer;
+            }
+        }
+        mouse::Interaction::default()
     }
 
     fn draw(
@@ -309,14 +443,7 @@ where
             return;
         }
 
-        let n = self.bar_count;
-        let bar_w = 2.5f32;
-        let gap = 2.0f32;
-        let step = bar_w + gap;
-        let max_fit = ((bounds.width + gap) / step).floor().max(1.0) as usize;
-        let draw_n = n.min(max_fit);
-        let total_w = (draw_n as f32) * step - gap;
-        let start_x = bounds.x + ((bounds.width - total_w) * 0.5).max(0.0);
+        let (draw_n, bar_w, step, _total_w, start_x) = self.bar_span(bounds);
 
         let played_cutoff = if self.is_active {
             (self.progress * draw_n as f32) as usize
@@ -394,6 +521,204 @@ where
                 Background::Color(color),
             );
         }
+    }
+}
+
+/// Custom SoundCloud-style linear seek bar with exact 1:1 pointer mapping and native hand/finger
+/// cursor (`mouse::Interaction::Pointer`) instead of iced's crosshair/grab slider cursor.
+pub fn seek_bar<'a, M: Clone + 'a>(
+    value: f32,
+    max_val: f32,
+    on_drag: fn(f32) -> M,
+    on_commit: M,
+) -> Element<'a, M> {
+    Element::new(SeekBarWidget {
+        value: value.clamp(0.0, max_val.max(1.0)),
+        max_val: max_val.max(1.0),
+        on_drag,
+        on_commit,
+    })
+}
+
+struct SeekBarWidget<M> {
+    value: f32,
+    max_val: f32,
+    on_drag: fn(f32) -> M,
+    on_commit: M,
+}
+
+impl<Message: Clone, Theme, Renderer> Widget<Message, Theme, Renderer> for SeekBarWidget<Message>
+where
+    Renderer: iced::advanced::Renderer,
+{
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<DragState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(DragState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fixed(22.0))
+    }
+
+    fn layout(
+        &self,
+        _tree: &mut widget::Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let size = limits.resolve(Length::Fill, Length::Fixed(22.0), Size::ZERO);
+        layout::Node::new(size)
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut widget::Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) -> event::Status {
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_mut::<DragState>();
+        let pad = 6.0f32;
+        let track_w = (bounds.width - pad * 2.0).max(1.0);
+        let ratio_for = |abs_x: f32| -> f32 { ((abs_x - (bounds.x + pad)) / track_w).clamp(0.0, 1.0) };
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    state.dragging = true;
+                    shell.publish((self.on_drag)(ratio_for(bounds.x + pos.x) * self.max_val));
+                    return event::Status::Captured;
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.dragging {
+                    if let Some(pos) = cursor.position() {
+                        shell.publish((self.on_drag)(ratio_for(pos.x) * self.max_val));
+                        return event::Status::Captured;
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.dragging {
+                    state.dragging = false;
+                    shell.publish(self.on_commit.clone());
+                    return event::Status::Captured;
+                }
+            }
+            _ => {}
+        }
+        event::Status::Ignored
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &widget::Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<DragState>();
+        if state.dragging || cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &widget::Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if bounds.width < 8.0 || !bounds.intersects(viewport) {
+            return;
+        }
+        let state = tree.state.downcast_ref::<DragState>();
+        let is_hot = state.dragging || cursor.is_over(bounds);
+
+        let pad = 6.0f32;
+        let track_x = bounds.x + pad;
+        let track_w = (bounds.width - pad * 2.0).max(1.0);
+        let track_h = if is_hot { 5.0 } else { 4.0 };
+        let track_y = bounds.y + (bounds.height - track_h) * 0.5;
+        let ratio = (self.value / self.max_val).clamp(0.0, 1.0);
+        let fill_w = track_w * ratio;
+
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle {
+                    x: track_x,
+                    y: track_y,
+                    width: track_w,
+                    height: track_h,
+                },
+                border: Border {
+                    radius: 3.0.into(),
+                    ..Default::default()
+                },
+                ..Quad::default()
+            },
+            Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16)),
+        );
+
+        if fill_w > 0.5 {
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        x: track_x,
+                        y: track_y,
+                        width: fill_w,
+                        height: track_h,
+                    },
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(if is_hot {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::ACCENT
+                }),
+            );
+        }
+
+        let thumb_d = if is_hot { 13.0 } else { 11.0 };
+        let thumb_x = track_x + fill_w - thumb_d * 0.5;
+        let thumb_y = bounds.y + (bounds.height - thumb_d) * 0.5;
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle {
+                    x: thumb_x,
+                    y: thumb_y,
+                    width: thumb_d,
+                    height: thumb_d,
+                },
+                border: Border {
+                    color: theme::ACCENT_BRIGHT,
+                    width: 2.0,
+                    radius: 999.0.into(),
+                },
+                ..Quad::default()
+            },
+            Background::Color(theme::ACCENT_SOFT),
+        );
     }
 }
 

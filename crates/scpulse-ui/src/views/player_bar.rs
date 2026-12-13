@@ -176,15 +176,12 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         .unwrap_or(app.display_position_ms)
         .min(max_ms);
 
-    let seek_slider = slider(
-        0.0..=(max_ms as f32),
+    let seek_slider = widgets::seek_bar(
         active_pos_ms as f32,
+        max_ms as f32,
         Message::SeekDragging,
-    )
-    .on_release(Message::SeekCommit)
-    .step(1000.0_f32)
-    .width(Length::Fill)
-    .style(theme::accent_slider);
+        Message::SeekCommit,
+    );
 
     let time_label = text(format!(
         "{} / {}",

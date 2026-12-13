@@ -649,6 +649,7 @@ pub fn dark_input(_theme: &Theme, status: text_input::Status) -> text_input::Sty
 }
 
 /// Invisible interactive scrubber overlay placed atop active waveforms for zero-overhead click/drag seeking.
+#[allow(dead_code)]
 pub fn transparent_seek_slider(_theme: &Theme, _status: slider::Status) -> slider::Style {
     slider::Style {
         rail: slider::Rail {
