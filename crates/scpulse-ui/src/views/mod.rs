@@ -1,4 +1,5 @@
 use crate::theme;
+use crate::widgets::{self, IconKind};
 use crate::{Message, ScPulseUi};
 use iced::widget::{button, column, container, horizontal_space, image, mouse_area, row, text, tooltip};
 use iced::{Alignment, ContentFit, Element, Length, Padding};
@@ -96,11 +97,15 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .on_press(Message::DragWindow);
 
     let min_btn = button(
-        container(text("─").size(11))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
+        container(widgets::icon(
+            IconKind::WinMinimize,
+            13.0,
+            theme::TEXT_SECONDARY,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
     )
     .on_press(Message::MinimizeWindow)
     .width(Length::Fixed(36.0))
@@ -109,11 +114,15 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .style(theme::window_control_button(false));
 
     let max_btn = button(
-        container(text("□").size(12))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
+        container(widgets::icon(
+            IconKind::WinMaximize,
+            12.0,
+            theme::TEXT_SECONDARY,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
     )
     .on_press(Message::ToggleMaximizeWindow)
     .width(Length::Fixed(36.0))
@@ -122,7 +131,7 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .style(theme::window_control_button(false));
 
     let close_btn = button(
-        container(text("✕").size(11))
+        container(widgets::icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::Center)
