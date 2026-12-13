@@ -74,6 +74,9 @@ pub enum PlayerCommand {
     SyncAccount,
     Search(String),
     ResolveUrl(String),
+    SetOutputDevice(Option<String>),
+    SetAutostart(bool),
+    ClearAudioCache,
     Shutdown,
 }
 
@@ -109,5 +112,6 @@ pub enum CoreEvent {
         track_id: u64,
         target_liked: bool,
     },
+    AudioCacheSizeUpdated(u64),
     Error(String),
 }

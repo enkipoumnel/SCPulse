@@ -1,9 +1,12 @@
+use crate::cache::AudioDiskCache;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use scpulse_core::StreamProtocol;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
@@ -79,10 +82,17 @@ fn resolve_relative_url(base_url: &str, target: &str) -> String {
     target.to_string()
 }
 
+pub struct CacheRecordTarget {
+    pub cache: AudioDiskCache,
+    pub tmp_path: PathBuf,
+    pub final_path: PathBuf,
+}
+
 /// Spawns a bounded RAM prefetcher (~4 HLS segments = ~640 KB max in RAM) and returns a synchronous
 /// `std::io::Read` stream suitable for Symphonia's `ReadOnlySource`.
 ///
-/// Zero disk writes occur during streaming, keeping SSD wear at 0 and network activity burst-throttled.
+/// When `cache_target` is `Some(...)` (and `start_ms == 0`), downloaded bytes are simultaneously
+/// recorded to a temp file and atomically committed on completion for 0-ping offline replay.
 pub fn spawn_ram_stream_reader(
     rt_handle: &tokio::runtime::Handle,
     http: reqwest::Client,
@@ -92,8 +102,8 @@ pub fn spawn_ram_stream_reader(
     cancel_flag: Arc<AtomicBool>,
     buffered_ms: Arc<AtomicU64>,
     actual_start_ms_out: Arc<AtomicU64>,
+    cache_target: Option<CacheRecordTarget>,
 ) -> RamChannelReader {
-    // Bounded capacity 4 for HLS (~35-40s audio, ~640 KB RAM) or 12 for 64KB progressive chunks (~768 KB RAM)
     let capacity = match protocol {
         StreamProtocol::Hls => 4,
         _ => 12,
@@ -102,6 +112,7 @@ pub fn spawn_ram_stream_reader(
 
     let task_cancel = cancel_flag.clone();
     rt_handle.spawn(async move {
+        let active_cache = if start_ms == 0 { cache_target } else { None };
         let res = match protocol {
             StreamProtocol::Hls => {
                 prefetch_hls_segments(
@@ -112,12 +123,13 @@ pub fn spawn_ram_stream_reader(
                     &task_cancel,
                     &buffered_ms,
                     &actual_start_ms_out,
+                    active_cache,
                 )
                 .await
             }
             _ => {
                 actual_start_ms_out.store(0, Ordering::Relaxed);
-                prefetch_progressive(&http, &stream_url, &tx, &task_cancel).await
+                prefetch_progressive(&http, &stream_url, &tx, &task_cancel, active_cache).await
             }
         };
 
@@ -145,6 +157,7 @@ async fn prefetch_hls_segments(
     cancel_flag: &AtomicBool,
     buffered_ms: &AtomicU64,
     actual_start_ms_out: &AtomicU64,
+    cache_target: Option<CacheRecordTarget>,
 ) -> Result<(), String> {
     let m3u8_text = http
         .get(m3u8_url)
@@ -182,12 +195,22 @@ async fn prefetch_hls_segments(
         elapsed_ms
     );
 
+    let mut cache_file = match &cache_target {
+        Some(target) => tokio::fs::File::create(&target.tmp_path).await.ok(),
+        None => None,
+    };
+
     if let Some(init_url) = &playlist.init_segment_url {
         if cancel_flag.load(Ordering::Relaxed) {
+            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
         let init_bytes = fetch_segment_with_retry(http, init_url).await?;
+        if let Some(f) = cache_file.as_mut() {
+            let _ = f.write_all(&init_bytes).await;
+        }
         if tx.send(Ok(init_bytes)).await.is_err() {
+            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
     }
@@ -195,19 +218,36 @@ async fn prefetch_hls_segments(
     let mut total_buffered_ms = elapsed_ms;
     for seg in playlist.segments.iter().skip(start_idx) {
         if cancel_flag.load(Ordering::Relaxed) {
+            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
         let data = fetch_segment_with_retry(http, &seg.url).await?;
+        if let Some(f) = cache_file.as_mut() {
+            let _ = f.write_all(&data).await;
+        }
         total_buffered_ms = total_buffered_ms.saturating_add(seg.duration_ms);
         buffered_ms.store(total_buffered_ms, Ordering::Relaxed);
 
         // Backpressures automatically when 4 segments are queued in RAM!
         if tx.send(Ok(data)).await.is_err() {
+            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
     }
 
+    if let (Some(mut f), Some(target)) = (cache_file, cache_target) {
+        let _ = f.flush().await;
+        drop(f);
+        target.cache.commit_temp(&target.tmp_path, &target.final_path);
+    }
+
     Ok(())
+}
+
+fn cleanup_temp_cache(target: &Option<CacheRecordTarget>) {
+    if let Some(t) = target {
+        let _ = std::fs::remove_file(&t.tmp_path);
+    }
 }
 
 async fn fetch_segment_with_retry(http: &reqwest::Client, url: &str) -> Result<Bytes, String> {
@@ -235,6 +275,7 @@ async fn prefetch_progressive(
     stream_url: &str,
     tx: &mpsc::Sender<Result<Bytes, String>>,
     cancel_flag: &AtomicBool,
+    cache_target: Option<CacheRecordTarget>,
 ) -> Result<(), String> {
     let resp = http
         .get(stream_url)
@@ -244,15 +285,33 @@ async fn prefetch_progressive(
         .error_for_status()
         .map_err(|e| e.to_string())?;
 
+    let mut cache_file = match &cache_target {
+        Some(target) => tokio::fs::File::create(&target.tmp_path).await.ok(),
+        None => None,
+    };
+
     let mut byte_stream = resp.bytes_stream();
     while let Some(item) = byte_stream.next().await {
         if cancel_flag.load(Ordering::Relaxed) {
+            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
         let chunk = item.map_err(|e| e.to_string())?;
-        if !chunk.is_empty() && tx.send(Ok(chunk)).await.is_err() {
-            return Ok(());
+        if !chunk.is_empty() {
+            if let Some(f) = cache_file.as_mut() {
+                let _ = f.write_all(&chunk).await;
+            }
+            if tx.send(Ok(chunk)).await.is_err() {
+                cleanup_temp_cache(&cache_target);
+                return Ok(());
+            }
         }
+    }
+
+    if let (Some(mut f), Some(target)) = (cache_file, cache_target) {
+        let _ = f.flush().await;
+        drop(f);
+        target.cache.commit_temp(&target.tmp_path, &target.final_path);
     }
     Ok(())
 }

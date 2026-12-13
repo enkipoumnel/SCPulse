@@ -1,7 +1,10 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod controller;
 
 use anyhow::Result;
 use controller::{CoreController, CoreHandle};
+use scpulse_audio::{list_output_devices, AudioDiskCache};
 use scpulse_core::{CoreEvent, LocalDb, PlayerCommand};
 use scpulse_os::UiSignal;
 use scpulse_ui::{GuiLaunchArgs, UiWindowCommand};
@@ -43,6 +46,9 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
     let cached_likes = db.load_liked_tracks();
     let cached_playlists = db.load_playlists();
     let cached_history = db.load_history();
+    let output_devices = list_output_devices();
+    let cache_size_bytes =
+        AudioDiskCache::new(db.data_dir(), config.offline_cache_max_mb).total_size_bytes();
 
     let (core, _os_guard, ui_cmd_rx) = runtime.block_on(async {
         let core = CoreController::spawn(db.clone())?;
@@ -80,6 +86,8 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
         liked_tracks: cached_likes,
         playlists: cached_playlists,
         history_tracks: cached_history,
+        output_devices,
+        cache_size_bytes,
         cmd_tx: core.cmd_tx.clone(),
         event_tx: core.event_tx.clone(),
         ui_cmd_rx,

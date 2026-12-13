@@ -552,9 +552,82 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
             toggler(app.config.discord_rpc_enabled)
                 .label("Discord Rich Presence (requires restart to toggle)")
                 .on_toggle(Message::ToggleDiscordRpc),
+            toggler(app.config.autostart_minimized)
+                .label("Start automatically with Windows minimized to Tray (Game Mode)")
+                .on_toggle(Message::ToggleAutostart),
             text("Global Hotkeys: Ctrl+Alt+Space (Play/Pause) • Ctrl+Alt+Left/Right (Prev/Next) • Ctrl+Alt+Up/Down (Volume) • Ctrl+Alt+L (Like)")
                 .size(12)
                 .color(theme::TEXT_MUTED),
+        ]
+        .spacing(10),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(theme::card_box);
+
+    let cache_mb = (app.cache_size_bytes as f64) / (1024.0 * 1024.0);
+    let cache_card = container(
+        column![
+            text("Zero-Ping Offline Audio Cache").size(16),
+            toggler(app.config.offline_cache_enabled)
+                .label("Cache played tracks on disk (0 network/ping impact on replay in online matches)")
+                .on_toggle(Message::ToggleOfflineCache),
+            row![
+                text(format!(
+                    "Disk usage: {:.1} MB / {} MB (auto LRU cleanup)",
+                    cache_mb, app.config.offline_cache_max_mb
+                ))
+                .size(13)
+                .color(theme::TEXT_MUTED),
+                horizontal_space(),
+                button(text("Clear Audio Cache").size(12))
+                    .on_press(Message::ClearAudioCache)
+                    .padding([6, 12])
+                    .style(theme::subtle_button),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(theme::card_box);
+
+    let mut device_list = column![
+        button(text("Default System Audio Device").size(13))
+            .on_press(Message::SelectOutputDevice(None))
+            .padding([6, 12])
+            .width(Length::Fill)
+            .style(if app.config.output_device.is_none() {
+                theme::primary_button
+            } else {
+                theme::subtle_button
+            })
+    ]
+    .spacing(6);
+
+    for dev in &app.output_devices {
+        let is_selected = app.config.output_device.as_deref() == Some(dev.as_str());
+        device_list = device_list.push(
+            button(text(dev).size(13))
+                .on_press(Message::SelectOutputDevice(Some(dev.clone())))
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(if is_selected {
+                    theme::primary_button
+                } else {
+                    theme::subtle_button
+                }),
+        );
+    }
+
+    let audio_device_card = container(
+        column![
+            text("Audio Output Device (WASAPI)").size(16),
+            text("Route music to headphones, speakers, or a virtual cable for OBS/Discord.")
+                .size(12)
+                .color(theme::TEXT_MUTED),
+            device_list,
         ]
         .spacing(10),
     )
@@ -566,6 +639,8 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
         column![
             text("Settings").size(20),
             account_card,
+            audio_device_card,
+            cache_card,
             proxy_card,
             gaming_card
         ]

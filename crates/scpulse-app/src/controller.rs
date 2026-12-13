@@ -1,4 +1,4 @@
-use scpulse_audio::AudioEngine;
+use scpulse_audio::{AudioDiskCache, AudioEngine};
 use scpulse_core::{
     AppConfig, CoreEvent, CredentialStore, LocalDb, PlaybackStatus, PlayerCommand, PlayerSnapshot,
     Playlist, RepeatMode, Track, UserProfile,
@@ -38,6 +38,7 @@ pub struct CoreController {
     db: LocalDb,
     config: AppConfig,
     sc: SoundCloudClient,
+    disk_cache: AudioDiskCache,
     audio: Option<AudioEngine>,
     profile: Option<UserProfile>,
     liked_ids: HashSet<u64>,
@@ -70,8 +71,15 @@ impl CoreController {
             config.proxy_url.as_deref(),
         )?;
         let rt_handle = tokio::runtime::Handle::current();
+        let disk_cache = AudioDiskCache::new(db.data_dir(), config.offline_cache_max_mb);
 
-        let audio = match AudioEngine::spawn(rt_handle, sc.http_client().clone(), config.volume) {
+        let audio = match AudioEngine::spawn(
+            rt_handle,
+            sc.http_client().clone(),
+            config.volume,
+            config.output_device.clone(),
+            disk_cache.clone(),
+        ) {
             Ok(engine) => Some(engine),
             Err(err) => {
                 warn!("Audio output device unavailable at startup ({err}); running without audio sink");
@@ -92,6 +100,7 @@ impl CoreController {
             db,
             config,
             sc,
+            disk_cache,
             audio,
             profile,
             liked_ids,
@@ -397,6 +406,26 @@ impl CoreController {
                         .send(CoreEvent::Error(format!("URL resolve error: {err}")));
                 }
             },
+            PlayerCommand::SetOutputDevice(dev) => {
+                self.config.output_device = dev.clone();
+                let _ = self.db.save_config(&self.config);
+                if let Some(audio) = &self.audio {
+                    audio.set_output_device(dev);
+                }
+            }
+            PlayerCommand::SetAutostart(enabled) => {
+                self.config.autostart_minimized = enabled;
+                let _ = self.db.save_config(&self.config);
+                if let Err(err) = scpulse_os::autostart::set_autostart_enabled(enabled) {
+                    let _ = self
+                        .event_tx
+                        .send(CoreEvent::Error(format!("Autostart error: {err}")));
+                }
+            }
+            PlayerCommand::ClearAudioCache => {
+                let _ = self.disk_cache.clear_all();
+                let _ = self.event_tx.send(CoreEvent::AudioCacheSizeUpdated(0));
+            }
             PlayerCommand::Shutdown => return true,
         }
         false
@@ -495,13 +524,43 @@ impl CoreController {
         self.status = PlaybackStatus::Buffering;
         self.emit_snapshot();
 
+        // Reload latest toggle values from DB in case user toggled cache/autoplay in UI Settings
+        let fresh_cfg = self.db.load_config();
+        self.config.offline_cache_enabled = fresh_cfg.offline_cache_enabled;
+        self.config.autoplay_station = fresh_cfg.autoplay_station;
+        self.config.osd_enabled = fresh_cfg.osd_enabled;
+
+        // 1) Zero-Ping Offline Cache fast path: instant playback from disk with 0 network requests!
+        if self.config.offline_cache_enabled {
+            if let Some((cached_path, cached_mime)) = self.disk_cache.lookup(track.id) {
+                info!(
+                    "Playing '{}' from local zero-ping audio cache",
+                    track.title
+                );
+                if let Some(audio) = &self.audio {
+                    if audio
+                        .play_local_file(cached_path, cached_mime.to_string())
+                        .is_ok()
+                    {
+                        self.on_track_playback_started(&track);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 2) Live SoundCloud HLS stream path (simultaneously caches to disk if enabled)
         match self.sc.resolve_stream_url(&track).await {
             Ok(resolved) => {
                 self.persist_client_id_if_changed().await;
                 if let Some(audio) = &self.audio {
-                    if let Err(err) =
-                        audio.play_stream(resolved.url, resolved.protocol, resolved.mime_type)
-                    {
+                    if let Err(err) = audio.play_stream(
+                        track.id,
+                        resolved.url,
+                        resolved.protocol,
+                        resolved.mime_type,
+                        self.config.offline_cache_enabled,
+                    ) {
                         error!("Audio playback error: {err}");
                         let _ = self.event_tx.send(CoreEvent::Error(err.to_string()));
                         self.status = PlaybackStatus::Stopped;
@@ -509,29 +568,10 @@ impl CoreController {
                         return;
                     }
                 }
-
-                self.status = PlaybackStatus::Playing;
-                self.consecutive_errors = 0;
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let _ = self.db.record_history(&track, now_ms);
-
+                self.on_track_playback_started(&track);
                 let _ = self
                     .event_tx
-                    .send(CoreEvent::TrackStarted(Box::new(track.clone())));
-
-                if self.config.osd_enabled {
-                    let _ = self.event_tx.send(CoreEvent::ShowOsdToast {
-                        title: track.title.clone(),
-                        subtitle: track.artist.clone(),
-                        artwork_url: track.artwork_small(),
-                        liked: track.liked,
-                    });
-                }
-
-                self.emit_snapshot();
+                    .send(CoreEvent::AudioCacheSizeUpdated(self.disk_cache.total_size_bytes()));
             }
             Err(err) => {
                 let is_rate_limited = matches!(err, scpulse_sc::ScError::ApiStatus { status: 429, .. });
@@ -562,6 +602,31 @@ impl CoreController {
                 }
             }
         }
+    }
+
+    fn on_track_playback_started(&mut self, track: &Track) {
+        self.status = PlaybackStatus::Playing;
+        self.consecutive_errors = 0;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let _ = self.db.record_history(track, now_ms);
+
+        let _ = self
+            .event_tx
+            .send(CoreEvent::TrackStarted(Box::new(track.clone())));
+
+        if self.config.osd_enabled {
+            let _ = self.event_tx.send(CoreEvent::ShowOsdToast {
+                title: track.title.clone(),
+                subtitle: track.artist.clone(),
+                artwork_url: track.artwork_small(),
+                liked: track.liked,
+            });
+        }
+
+        self.emit_snapshot();
     }
 
     fn apply_volume(&mut self, vol: f32) {

@@ -73,6 +73,10 @@ pub enum Message {
     ToggleOsd(bool),
     SetOsdCorner(OsdCorner),
     ToggleDiscordRpc(bool),
+    ToggleOfflineCache(bool),
+    ClearAudioCache,
+    SelectOutputDevice(Option<String>),
+    ToggleAutostart(bool),
 }
 
 pub struct GuiLaunchArgs {
@@ -82,6 +86,8 @@ pub struct GuiLaunchArgs {
     pub liked_tracks: Vec<Track>,
     pub playlists: Vec<Playlist>,
     pub history_tracks: Vec<Track>,
+    pub output_devices: Vec<String>,
+    pub cache_size_bytes: u64,
     pub cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     pub event_tx: broadcast::Sender<CoreEvent>,
     pub ui_cmd_rx: mpsc::UnboundedReceiver<UiWindowCommand>,
@@ -105,6 +111,8 @@ pub struct ScPulseUi {
     stream_feed: Vec<Track>,
     search_results: Vec<Track>,
     history_tracks: Vec<Track>,
+    output_devices: Vec<String>,
+    cache_size_bytes: u64,
 
     search_query: String,
     last_search_query: String,
@@ -140,6 +148,8 @@ impl ScPulseUi {
             stream_feed: Vec::new(),
             search_results: Vec::new(),
             history_tracks: args.history_tracks,
+            output_devices: args.output_devices,
+            cache_size_bytes: args.cache_size_bytes,
             search_query: String::new(),
             last_search_query: String::new(),
             likes_filter: String::new(),
@@ -410,6 +420,33 @@ impl ScPulseUi {
                 let _ = self.db.save_config(&self.config);
                 Task::none()
             }
+            Message::ToggleOfflineCache(v) => {
+                self.config.offline_cache_enabled = v;
+                let _ = self.db.save_config(&self.config);
+                Task::none()
+            }
+            Message::ClearAudioCache => {
+                let _ = self.cmd_tx.send(PlayerCommand::ClearAudioCache);
+                self.cache_size_bytes = 0;
+                self.status_banner = Some("Audio disk cache cleared.".into());
+                Task::none()
+            }
+            Message::SelectOutputDevice(dev) => {
+                self.config.output_device = dev.clone();
+                let _ = self.db.save_config(&self.config);
+                let _ = self.cmd_tx.send(PlayerCommand::SetOutputDevice(dev.clone()));
+                self.status_banner = Some(format!(
+                    "Audio output switched to: {}",
+                    dev.as_deref().unwrap_or("Default System Device")
+                ));
+                Task::none()
+            }
+            Message::ToggleAutostart(v) => {
+                self.config.autostart_minimized = v;
+                let _ = self.db.save_config(&self.config);
+                let _ = self.cmd_tx.send(PlayerCommand::SetAutostart(v));
+                Task::none()
+            }
         }
     }
 
@@ -457,6 +494,9 @@ impl ScPulseUi {
                 self.status_banner = Some(
                     "Saved locally. SoundCloud asks for CAPTCHA to sync this like:".into(),
                 );
+            }
+            CoreEvent::AudioCacheSizeUpdated(bytes) => {
+                self.cache_size_bytes = bytes;
             }
             CoreEvent::Error(err) => {
                 self.status_banner = Some(err);
@@ -506,9 +546,38 @@ fn open_main_window() -> (window::Id, Task<window::Id>) {
     window::open(window::Settings {
         size: Size::new(1040.0, 680.0),
         min_size: Some(Size::new(820.0, 520.0)),
+        icon: make_scpulse_window_icon(),
         exit_on_close_request: false,
         ..Default::default()
     })
+}
+
+fn make_scpulse_window_icon() -> Option<window::Icon> {
+    const SIZE: u32 = 32;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    let cx = 15.5f32;
+    let cy = 15.5f32;
+    let radius = 14.5f32;
+
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32) - cx;
+            let dy = (y as f32) - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let idx = ((y * SIZE + x) * 4) as usize;
+            if dist <= radius {
+                let in_bar_1 = (9..=11).contains(&x) && (13..=22).contains(&y);
+                let in_bar_2 = (14..=17).contains(&x) && (8..=22).contains(&y);
+                let in_bar_3 = (20..=22).contains(&x) && (12..=22).contains(&y);
+                if in_bar_1 || in_bar_2 || in_bar_3 {
+                    rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
+                } else {
+                    rgba[idx..idx + 4].copy_from_slice(&[255, 85, 0, 255]);
+                }
+            }
+        }
+    }
+    window::icon::from_rgba(rgba, SIZE, SIZE).ok()
 }
 
 fn core_events_subscription(tx: broadcast::Sender<CoreEvent>) -> Subscription<Message> {

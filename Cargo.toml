@@ -50,6 +50,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
 ] }
 
 # Native Zero-VRAM GUI (`iced` daemon + CPU `tiny-skia` software renderer, NO wgpu/DirectX/Vulkan!)

@@ -1,13 +1,18 @@
+use crate::cache::AudioDiskCache;
 use crate::decoder::{DecodeInitError, SymphoniaStreamSource};
-use crate::hls::spawn_ram_stream_reader;
-use rodio::{OutputStream, Sink};
+use crate::hls::{spawn_ram_stream_reader, CacheRecordTarget};
+use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::{OutputStream, OutputStreamHandle, Sink};
 use scpulse_core::StreamProtocol;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 #[derive(Debug, Error)]
 pub enum AudioError {
@@ -21,17 +26,57 @@ pub enum AudioError {
 
 enum WorkerMsg {
     PlayStream {
+        track_id: u64,
         stream_url: String,
         protocol: StreamProtocol,
         mime_type: String,
         start_ms: u64,
+        record_to_cache: bool,
+    },
+    PlayLocalFile {
+        path: PathBuf,
+        mime_type: String,
     },
     Seek(u64),
+    SetOutputDevice(Option<String>),
     Pause,
     Resume,
     Stop,
     SetVolume(f32),
     Shutdown,
+}
+
+/// Enumerates all available Windows WASAPI audio output devices (headphones, speakers, OBS virtual cables).
+pub fn list_output_devices() -> Vec<String> {
+    let host = rodio::cpal::default_host();
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    devices.filter_map(|d| d.name().ok()).collect()
+}
+
+fn open_output_stream(
+    preferred_name: Option<&str>,
+) -> Result<(OutputStream, OutputStreamHandle), String> {
+    if let Some(target_name) = preferred_name.filter(|s| !s.trim().is_empty()) {
+        let host = rodio::cpal::default_host();
+        if let Ok(devices) = host.output_devices() {
+            for dev in devices {
+                if dev.name().ok().as_deref() == Some(target_name) {
+                    match OutputStream::try_from_device(&dev) {
+                        Ok(pair) => {
+                            info!("Opened selected WASAPI output device: {target_name}");
+                            return Ok(pair);
+                        }
+                        Err(err) => {
+                            warn!("Could not open device '{target_name}' ({err}); falling back to default");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    OutputStream::try_default().map_err(|e| e.to_string())
 }
 
 /// Shared lock-free telemetry atomics readable by UI / SMTC at zero synchronization cost.
@@ -54,6 +99,8 @@ impl AudioEngine {
         rt_handle: tokio::runtime::Handle,
         http: reqwest::Client,
         initial_volume: f32,
+        preferred_device: Option<String>,
+        disk_cache: AudioDiskCache,
     ) -> Result<Self, AudioError> {
         let (tx, mut rx) = mpsc::unbounded_channel::<WorkerMsg>();
         let position_ms = Arc::new(AtomicU64::new(0));
@@ -71,16 +118,17 @@ impl AudioEngine {
         thread::Builder::new()
             .name("scpulse-wasapi".into())
             .spawn(move || {
-                let (_stream, stream_handle) = match OutputStream::try_default() {
-                    Ok(pair) => {
-                        let _ = init_tx.send(Ok(()));
-                        pair
-                    }
-                    Err(err) => {
-                        let _ = init_tx.send(Err(err.to_string()));
-                        return;
-                    }
-                };
+                let (mut _stream, mut stream_handle) =
+                    match open_output_stream(preferred_device.as_deref()) {
+                        Ok(pair) => {
+                            let _ = init_tx.send(Ok(()));
+                            pair
+                        }
+                        Err(err) => {
+                            let _ = init_tx.send(Err(err));
+                            return;
+                        }
+                    };
 
                 info!("WASAPI Shared Mode audio thread initialized");
 
@@ -92,10 +140,12 @@ impl AudioEngine {
                 while let Some(msg) = rx.blocking_recv() {
                     match msg {
                         WorkerMsg::PlayStream {
+                            track_id,
                             stream_url,
                             protocol,
                             mime_type,
                             start_ms,
+                            record_to_cache,
                         } => {
                             current_stream = Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
                             if let Some(prev_cancel) = active_cancel.take() {
@@ -111,6 +161,18 @@ impl AudioEngine {
 
                             let cancel_flag = Arc::new(AtomicBool::new(false));
                             let base_offset_ms = Arc::new(AtomicU64::new(start_ms));
+                            let cache_target = if record_to_cache && start_ms == 0 {
+                                let (tmp_path, final_path) =
+                                    disk_cache.paths_for_recording(track_id, &mime_type);
+                                Some(CacheRecordTarget {
+                                    cache: disk_cache.clone(),
+                                    tmp_path,
+                                    final_path,
+                                })
+                            } else {
+                                None
+                            };
+
                             let reader = spawn_ram_stream_reader(
                                 &rt_handle,
                                 http.clone(),
@@ -120,6 +182,7 @@ impl AudioEngine {
                                 cancel_flag.clone(),
                                 buffered_ms.clone(),
                                 base_offset_ms.clone(),
+                                cache_target,
                             );
 
                             match SymphoniaStreamSource::try_new(
@@ -148,6 +211,70 @@ impl AudioEngine {
                                 }
                             }
                         }
+                        WorkerMsg::PlayLocalFile { path, mime_type } => {
+                            current_stream = None;
+                            if let Some(prev_cancel) = active_cancel.take() {
+                                prev_cancel.store(true, Ordering::Relaxed);
+                            }
+                            if let Some(prev_sink) = active_sink.take() {
+                                prev_sink.stop();
+                            }
+
+                            position_ms.store(0, Ordering::Relaxed);
+                            buffered_ms.store(u64::MAX / 2, Ordering::Relaxed);
+                            track_finished.store(false, Ordering::Relaxed);
+
+                            let cancel_flag = Arc::new(AtomicBool::new(false));
+                            let base_offset_ms = Arc::new(AtomicU64::new(0));
+                            match File::open(&path) {
+                                Ok(file) => {
+                                    let reader = BufReader::with_capacity(64 * 1024, file);
+                                    match SymphoniaStreamSource::try_new(
+                                        reader,
+                                        &mime_type,
+                                        base_offset_ms,
+                                        position_ms.clone(),
+                                        cancel_flag.clone(),
+                                        track_finished.clone(),
+                                    ) {
+                                        Ok(source) => {
+                                            if let Ok(sink) = Sink::try_new(&stream_handle) {
+                                                sink.set_volume(perceptual_volume(current_linear_vol));
+                                                sink.append(source);
+                                                sink.play();
+                                                active_sink = Some(sink);
+                                                active_cancel = Some(cancel_flag);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            error!("Cached file decode failed ({}): {err}", path.display());
+                                            let _ = std::fs::remove_file(&path);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    error!("Failed to open cached track {}: {err}", path.display());
+                                }
+                            }
+                        }
+                        WorkerMsg::SetOutputDevice(device_name) => {
+                            if let Some(prev_sink) = active_sink.take() {
+                                prev_sink.stop();
+                            }
+                            match open_output_stream(device_name.as_deref()) {
+                                Ok((new_stream, new_handle)) => {
+                                    _stream = new_stream;
+                                    stream_handle = new_handle;
+                                    info!(
+                                        "Switched WASAPI output device to: {}",
+                                        device_name.as_deref().unwrap_or("Default System Device")
+                                    );
+                                }
+                                Err(err) => {
+                                    error!("Failed to switch WASAPI output device: {err}");
+                                }
+                            }
+                        }
                         WorkerMsg::Seek(target_ms) => {
                             if let Some((stream_url, protocol, mime_type)) = current_stream.clone() {
                                 let was_paused = active_sink.as_ref().is_some_and(|s| s.is_paused());
@@ -173,6 +300,7 @@ impl AudioEngine {
                                     cancel_flag.clone(),
                                     buffered_ms.clone(),
                                     base_offset_ms.clone(),
+                                    None,
                                 );
 
                                 match SymphoniaStreamSource::try_new(
@@ -257,18 +385,32 @@ impl AudioEngine {
 
     pub fn play_stream(
         &self,
+        track_id: u64,
         stream_url: String,
         protocol: StreamProtocol,
         mime_type: String,
+        record_to_cache: bool,
     ) -> Result<(), AudioError> {
         self.tx
             .send(WorkerMsg::PlayStream {
+                track_id,
                 stream_url,
                 protocol,
                 mime_type,
                 start_ms: 0,
+                record_to_cache,
             })
             .map_err(|_| AudioError::WorkerDisconnected)
+    }
+
+    pub fn play_local_file(&self, path: PathBuf, mime_type: String) -> Result<(), AudioError> {
+        self.tx
+            .send(WorkerMsg::PlayLocalFile { path, mime_type })
+            .map_err(|_| AudioError::WorkerDisconnected)
+    }
+
+    pub fn set_output_device(&self, device_name: Option<String>) {
+        let _ = self.tx.send(WorkerMsg::SetOutputDevice(device_name));
     }
 
     pub fn seek(&self, target_ms: u64) {

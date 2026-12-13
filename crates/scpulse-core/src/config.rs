@@ -53,8 +53,28 @@ pub struct AppConfig {
     /// When `None`, SCPulse automatically uses Windows System Proxy settings.
     #[serde(default)]
     pub proxy_url: Option<String>,
+    /// Cache finished tracks on disk so favorite tracks replay with 0 network/ping impact during online games.
+    #[serde(default = "default_true")]
+    pub offline_cache_enabled: bool,
+    /// Maximum disk cache size in megabytes (LRU eviction).
+    #[serde(default = "default_cache_max_mb")]
+    pub offline_cache_max_mb: u32,
+    /// Optional WASAPI audio output device name (`None` = Windows Default Output Device).
+    #[serde(default)]
+    pub output_device: Option<String>,
+    /// Start SCPulse automatically with Windows minimized to System Tray (Game Mode).
+    #[serde(default)]
+    pub autostart_minimized: bool,
     /// Configurable global hotkeys.
     pub hotkeys: HotkeyConfig,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_cache_max_mb() -> u32 {
+    500
 }
 
 impl Default for AppConfig {
@@ -69,6 +89,10 @@ impl Default for AppConfig {
             game_mode_destroy_ui_on_close: true,
             cached_client_id: None,
             proxy_url: None,
+            offline_cache_enabled: true,
+            offline_cache_max_mb: 500,
+            output_device: None,
+            autostart_minimized: false,
             hotkeys: HotkeyConfig::default(),
         }
     }
