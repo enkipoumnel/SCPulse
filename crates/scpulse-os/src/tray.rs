@@ -1,18 +1,27 @@
 use scpulse_core::PlayerCommand;
-use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS,
+    BeginPaint, CreateBitmap, CreateDIBSection, CreateFontW, CreatePen, CreateRoundRectRgn,
+    CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, InvalidateRect,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
+    FW_NORMAL, FW_SEMIBOLD, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetCursorPos,
+    PostMessageW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, HICON, HWND_TOPMOST, ICONINFO, LWA_ALPHA, SPI_GETWORKAREA,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 42;
@@ -28,10 +37,126 @@ pub const MENU_QUIT: usize = 2006;
 use crate::to_wide;
 
 const TRAY_UID: u32 = 1;
+const MENU_WIDTH: i32 = 264;
+const HEADER_HEIGHT: i32 = 46;
+const ITEM_HEIGHT: i32 = 34;
+const SEP_HEIGHT: i32 = 9;
+const PAD_Y: i32 = 8;
 
-/// Native Windows System Tray icon & context menu (zero extra GUI/WebView dependencies).
+#[inline]
+const fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+#[derive(Clone)]
+enum MenuRow {
+    Item {
+        id: usize,
+        icon: &'static str,
+        label: &'static str,
+        shortcut: &'static str,
+        danger: bool,
+    },
+    Separator,
+}
+
+const MENU_ROWS: &[MenuRow] = &[
+    MenuRow::Item {
+        id: MENU_OPEN_UI,
+        icon: "◈",
+        label: "Открыть SCPulse",
+        shortcut: "",
+        danger: false,
+    },
+    MenuRow::Separator,
+    MenuRow::Item {
+        id: MENU_PLAY_PAUSE,
+        icon: "⏯",
+        label: "Пауза / Играть",
+        shortcut: "Ctrl+Alt+Space",
+        danger: false,
+    },
+    MenuRow::Item {
+        id: MENU_NEXT,
+        icon: "⏭",
+        label: "Следующий трек",
+        shortcut: "Ctrl+Alt+→",
+        danger: false,
+    },
+    MenuRow::Item {
+        id: MENU_PREV,
+        icon: "⏮",
+        label: "Предыдущий трек",
+        shortcut: "Ctrl+Alt+←",
+        danger: false,
+    },
+    MenuRow::Item {
+        id: MENU_LIKE,
+        icon: "♥",
+        label: "Лайк / Убрать",
+        shortcut: "Ctrl+Alt+L",
+        danger: false,
+    },
+    MenuRow::Separator,
+    MenuRow::Item {
+        id: MENU_SYNC,
+        icon: "↻",
+        label: "Синхронизировать",
+        shortcut: "",
+        danger: false,
+    },
+    MenuRow::Item {
+        id: MENU_QUIT,
+        icon: "✕",
+        label: "Выйти из SCPulse",
+        shortcut: "",
+        danger: true,
+    },
+];
+
+fn compute_menu_height() -> i32 {
+    let mut h = HEADER_HEIGHT + PAD_Y * 2;
+    for row in MENU_ROWS {
+        h += match row {
+            MenuRow::Item { .. } => ITEM_HEIGHT,
+            MenuRow::Separator => SEP_HEIGHT,
+        };
+    }
+    h
+}
+
+fn hit_test_row(y: i32) -> Option<usize> {
+    let mut cur_y = HEADER_HEIGHT + PAD_Y;
+    for (idx, row) in MENU_ROWS.iter().enumerate() {
+        let h = match row {
+            MenuRow::Item { .. } => ITEM_HEIGHT,
+            MenuRow::Separator => SEP_HEIGHT,
+        };
+        if y >= cur_y && y < cur_y + h {
+            return match row {
+                MenuRow::Item { .. } => Some(idx),
+                MenuRow::Separator => None,
+            };
+        }
+        cur_y += h;
+    }
+    None
+}
+
+struct TrayMenuState {
+    owner_hwnd: HWND,
+    now_playing: String,
+    hovered_idx: Option<usize>,
+}
+
+thread_local! {
+    static TRAY_MENU_STATE: RefCell<Option<TrayMenuState>> = const { RefCell::new(None) };
+}
+
+/// Native Windows System Tray icon & custom dark-purple glass popup menu (0% GPU).
 pub struct SystemTray {
     hwnd: HWND,
+    menu_hwnd: HWND,
     hicon: HICON,
 }
 
@@ -51,7 +176,13 @@ impl SystemTray {
         write_tip(&mut nid.szTip, "SCPulse — Gaming SoundCloud Player");
 
         Shell_NotifyIconW(NIM_ADD, &nid);
-        Self { hwnd, hicon }
+
+        let menu_hwnd = create_tray_menu_window(hwnd);
+        Self {
+            hwnd,
+            menu_hwnd,
+            hicon,
+        }
     }
 
     /// # Safety
@@ -70,52 +201,64 @@ impl SystemTray {
     /// # Safety
     /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
     pub unsafe fn show_context_menu(&self, now_playing_label: &str) {
-        let hmenu = CreatePopupMenu();
-        if hmenu.is_null() {
+        if self.menu_hwnd.is_null() {
             return;
         }
+        TRAY_MENU_STATE.with(|cell| {
+            *cell.borrow_mut() = Some(TrayMenuState {
+                owner_hwnd: self.hwnd,
+                now_playing: now_playing_label.to_string(),
+                hovered_idx: None,
+            });
+        });
 
-        let header = to_wide(now_playing_label);
-        AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, header.as_ptr());
-        AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-
-        let m_open = to_wide("Open SCPulse Window");
-        let m_play = to_wide("Play / Pause\tCtrl+Alt+Space");
-        let m_next = to_wide("Next Track\tCtrl+Alt+Right");
-        let m_prev = to_wide("Previous Track\tCtrl+Alt+Left");
-        let m_like = to_wide("♥ Toggle Like\tCtrl+Alt+L");
-        let m_sync = to_wide("Sync SoundCloud Account");
-        let m_quit = to_wide("Quit SCPulse");
-
-        AppendMenuW(hmenu, MF_STRING, MENU_OPEN_UI, m_open.as_ptr());
-        AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(hmenu, MF_STRING, MENU_PLAY_PAUSE, m_play.as_ptr());
-        AppendMenuW(hmenu, MF_STRING, MENU_NEXT, m_next.as_ptr());
-        AppendMenuW(hmenu, MF_STRING, MENU_PREV, m_prev.as_ptr());
-        AppendMenuW(hmenu, MF_STRING, MENU_LIKE, m_like.as_ptr());
-        AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(hmenu, MF_STRING, MENU_SYNC, m_sync.as_ptr());
-        AppendMenuW(hmenu, MF_STRING, MENU_QUIT, m_quit.as_ptr());
-
+        let menu_h = compute_menu_height();
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
-        SetForegroundWindow(self.hwnd);
-        TrackPopupMenu(
-            hmenu,
-            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            0,
-            self.hwnd,
-            std::ptr::null(),
+
+        let mut work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut _, 0);
+
+        let mut x = pt.x - MENU_WIDTH / 2;
+        let mut y = pt.y - menu_h - 10;
+        if x + MENU_WIDTH > work.right - 8 {
+            x = work.right - MENU_WIDTH - 8;
+        }
+        if x < work.left + 8 {
+            x = work.left + 8;
+        }
+        if y < work.top + 8 {
+            y = pt.y + 10;
+        }
+        if y + menu_h > work.bottom - 8 {
+            y = work.bottom - menu_h - 8;
+        }
+
+        SetWindowPos(
+            self.menu_hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            MENU_WIDTH,
+            menu_h,
+            SWP_SHOWWINDOW,
         );
-        PostMessageW(self.hwnd, WM_NULL, 0, 0);
-        DestroyMenu(hmenu);
+        ShowWindow(self.menu_hwnd, SW_SHOW);
+        SetForegroundWindow(self.menu_hwnd);
+        InvalidateRect(self.menu_hwnd, null(), 1);
     }
 
     /// # Safety
     /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
     pub unsafe fn destroy(&self) {
+        if !self.menu_hwnd.is_null() {
+            DestroyWindow(self.menu_hwnd);
+        }
         // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -125,6 +268,390 @@ impl SystemTray {
         if !self.hicon.is_null() {
             DestroyIcon(self.hicon);
         }
+    }
+}
+
+unsafe fn create_tray_menu_window(owner_hwnd: HWND) -> HWND {
+    let hinstance = GetModuleHandleW(null());
+    let class_name = to_wide("SCPulseTrayMenuClass");
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(tray_menu_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: null_mut(),
+        hCursor: null_mut(),
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: class_name.as_ptr(),
+    };
+    RegisterClassW(&wc);
+
+    let menu_h = compute_menu_height();
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        class_name.as_ptr(),
+        to_wide("SCPulse Menu").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        MENU_WIDTH,
+        menu_h,
+        owner_hwnd,
+        null_mut(),
+        hinstance,
+        null(),
+    );
+
+    if !hwnd.is_null() {
+        SetLayeredWindowAttributes(hwnd, 0, 240, LWA_ALPHA);
+        let rgn = CreateRoundRectRgn(0, 0, MENU_WIDTH + 1, menu_h + 1, 14, 14);
+        if !rgn.is_null() {
+            SetWindowRgn(hwnd, rgn, 1);
+        }
+    }
+    hwnd
+}
+
+unsafe extern "system" fn tray_menu_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ACTIVATE => {
+            if (wparam & 0xFFFF) == WA_INACTIVE as usize {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            0
+        }
+        WM_KILLFOCUS => {
+            ShowWindow(hwnd, SW_HIDE);
+            0
+        }
+        WM_KEYDOWN => {
+            if wparam == 0x1B {
+                // VK_ESCAPE
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let new_hover = hit_test_row(y);
+            let changed = TRAY_MENU_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if st.hovered_idx != new_hover {
+                        st.hovered_idx = new_hover;
+                        return true;
+                    }
+                }
+                false
+            });
+            if changed {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            ShowWindow(hwnd, SW_HIDE);
+            if let Some(idx) = hit_test_row(y) {
+                if let MenuRow::Item { id, .. } = MENU_ROWS[idx] {
+                    let owner = TRAY_MENU_STATE.with(|c| c.borrow().as_ref().map(|s| s.owner_hwnd));
+                    if let Some(owner_hwnd) = owner {
+                        PostMessageW(owner_hwnd, WM_COMMAND, id, 0);
+                    }
+                }
+            }
+            0
+        }
+        WM_PAINT => {
+            let menu_h = compute_menu_height();
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+
+            // Background #140F26
+            let bg_brush = CreateSolidBrush(rgb(20, 15, 38));
+            let full = RECT {
+                left: 0,
+                top: 0,
+                right: MENU_WIDTH,
+                bottom: menu_h,
+            };
+            FillRect(hdc, &full, bg_brush);
+            DeleteObject(bg_brush as _);
+
+            // Header tint #1E163A
+            let hdr_brush = CreateSolidBrush(rgb(30, 22, 58));
+            let hdr_rect = RECT {
+                left: 0,
+                top: 0,
+                right: MENU_WIDTH,
+                bottom: HEADER_HEIGHT,
+            };
+            FillRect(hdc, &hdr_rect, hdr_brush);
+            DeleteObject(hdr_brush as _);
+
+            // Thin purple divider under header
+            let sep_brush = CreateSolidBrush(rgb(58, 42, 96));
+            let hdr_line = RECT {
+                left: 0,
+                top: HEADER_HEIGHT - 1,
+                right: MENU_WIDTH,
+                bottom: HEADER_HEIGHT,
+            };
+            FillRect(hdc, &hdr_line, sep_brush);
+
+            SetBkMode(hdc, TRANSPARENT as i32);
+            let font_name = to_wide("Segoe UI");
+
+            let hdr_font = CreateFontW(
+                -13,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                (DEFAULT_PITCH | FF_SWISS) as u32,
+                font_name.as_ptr(),
+            );
+            let item_font = CreateFontW(
+                -13,
+                0,
+                0,
+                0,
+                FW_NORMAL as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                (DEFAULT_PITCH | FF_SWISS) as u32,
+                font_name.as_ptr(),
+            );
+            let sub_font = CreateFontW(
+                -11,
+                0,
+                0,
+                0,
+                FW_NORMAL as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                (DEFAULT_PITCH | FF_SWISS) as u32,
+                font_name.as_ptr(),
+            );
+
+            let (now_playing, hovered_idx) = TRAY_MENU_STATE.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .map(|s| (s.now_playing.clone(), s.hovered_idx))
+                    .unwrap_or_else(|| ("SCPulse".to_string(), None))
+            });
+
+            // Header label
+            let old_font = SelectObject(hdc, sub_font as _);
+            SetTextColor(hdc, rgb(181, 137, 255));
+            let mut badge_r = RECT {
+                left: 14,
+                top: 6,
+                right: MENU_WIDTH - 14,
+                bottom: 20,
+            };
+            let badge_w = to_wide("● SCPulse");
+            DrawTextW(
+                hdc,
+                badge_w.as_ptr(),
+                (badge_w.len().saturating_sub(1)) as i32,
+                &mut badge_r,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            SelectObject(hdc, hdr_font as _);
+            SetTextColor(hdc, rgb(245, 242, 255));
+            let mut np_r = RECT {
+                left: 14,
+                top: 21,
+                right: MENU_WIDTH - 14,
+                bottom: HEADER_HEIGHT - 4,
+            };
+            let np_w = to_wide(&now_playing);
+            DrawTextW(
+                hdc,
+                np_w.as_ptr(),
+                (np_w.len().saturating_sub(1)) as i32,
+                &mut np_r,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+
+            // Menu items
+            let hover_brush = CreateSolidBrush(rgb(48, 34, 86));
+            let danger_hover_brush = CreateSolidBrush(rgb(74, 28, 48));
+            let null_pen = CreatePen(PS_SOLID as i32, 1, rgb(48, 34, 86));
+            let danger_pen = CreatePen(PS_SOLID as i32, 1, rgb(110, 44, 70));
+
+            let mut cur_y = HEADER_HEIGHT + PAD_Y;
+            for (idx, row) in MENU_ROWS.iter().enumerate() {
+                match row {
+                    MenuRow::Separator => {
+                        let line_r = RECT {
+                            left: 14,
+                            top: cur_y + SEP_HEIGHT / 2,
+                            right: MENU_WIDTH - 14,
+                            bottom: cur_y + SEP_HEIGHT / 2 + 1,
+                        };
+                        FillRect(hdc, &line_r, sep_brush);
+                        cur_y += SEP_HEIGHT;
+                    }
+                    MenuRow::Item {
+                        icon,
+                        label,
+                        shortcut,
+                        danger,
+                        ..
+                    } => {
+                        let is_hov = hovered_idx == Some(idx);
+                        if is_hov {
+                            let op = SelectObject(
+                                hdc,
+                                if *danger {
+                                    danger_pen as _
+                                } else {
+                                    null_pen as _
+                                },
+                            );
+                            let ob = SelectObject(
+                                hdc,
+                                if *danger {
+                                    danger_hover_brush as _
+                                } else {
+                                    hover_brush as _
+                                },
+                            );
+                            RoundRect(hdc, 8, cur_y + 1, MENU_WIDTH - 8, cur_y + ITEM_HEIGHT - 1, 8, 8);
+                            SelectObject(hdc, ob);
+                            SelectObject(hdc, op);
+                        }
+
+                        // Icon glyph
+                        SelectObject(hdc, item_font as _);
+                        SetTextColor(
+                            hdc,
+                            if *danger {
+                                rgb(255, 118, 140)
+                            } else if is_hov {
+                                rgb(210, 178, 255)
+                            } else {
+                                rgb(181, 137, 255)
+                            },
+                        );
+                        let mut ico_r = RECT {
+                            left: 16,
+                            top: cur_y,
+                            right: 36,
+                            bottom: cur_y + ITEM_HEIGHT,
+                        };
+                        let ico_w = to_wide(icon);
+                        DrawTextW(
+                            hdc,
+                            ico_w.as_ptr(),
+                            (ico_w.len().saturating_sub(1)) as i32,
+                            &mut ico_r,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+
+                        // Label
+                        SetTextColor(
+                            hdc,
+                            if *danger && is_hov {
+                                rgb(255, 168, 182)
+                            } else if is_hov {
+                                rgb(255, 255, 255)
+                            } else {
+                                rgb(232, 226, 248)
+                            },
+                        );
+                        let mut lbl_r = RECT {
+                            left: 38,
+                            top: cur_y,
+                            right: if shortcut.is_empty() {
+                                MENU_WIDTH - 14
+                            } else {
+                                MENU_WIDTH - 92
+                            },
+                            bottom: cur_y + ITEM_HEIGHT,
+                        };
+                        let lbl_w = to_wide(label);
+                        DrawTextW(
+                            hdc,
+                            lbl_w.as_ptr(),
+                            (lbl_w.len().saturating_sub(1)) as i32,
+                            &mut lbl_r,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
+
+                        // Shortcut hint
+                        if !shortcut.is_empty() {
+                            SelectObject(hdc, sub_font as _);
+                            SetTextColor(hdc, rgb(138, 128, 168));
+                            let mut sc_r = RECT {
+                                left: MENU_WIDTH - 96,
+                                top: cur_y,
+                                right: MENU_WIDTH - 14,
+                                bottom: cur_y + ITEM_HEIGHT,
+                            };
+                            let sc_w = to_wide(shortcut);
+                            DrawTextW(
+                                hdc,
+                                sc_w.as_ptr(),
+                                (sc_w.len().saturating_sub(1)) as i32,
+                                &mut sc_r,
+                                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            );
+                        }
+
+                        cur_y += ITEM_HEIGHT;
+                    }
+                }
+            }
+
+            // Outer rounded purple border #583C92
+            let border_pen = CreatePen(PS_SOLID as i32, 1, rgb(88, 60, 146));
+            let old_pen = SelectObject(hdc, border_pen as _);
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH as i32));
+            RoundRect(hdc, 0, 0, MENU_WIDTH, menu_h, 14, 14);
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(border_pen as _);
+
+            SelectObject(hdc, old_font);
+            DeleteObject(sep_brush as _);
+            DeleteObject(hover_brush as _);
+            DeleteObject(danger_hover_brush as _);
+            DeleteObject(null_pen as _);
+            DeleteObject(danger_pen as _);
+            DeleteObject(hdr_font as _);
+            DeleteObject(item_font as _);
+            DeleteObject(sub_font as _);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -149,7 +676,7 @@ fn write_tip(dest: &mut [u16; 128], text: &str) {
 
 /// # Safety
 /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
-/// Programmatically draws a crisp 32x32 SoundCloud-orange circle with white equalizer bars (no external .ico file needed).
+/// Programmatically builds the crisp 32x32 purple-pulse SCPulse tray icon.
 unsafe fn create_scpulse_icon() -> HICON {
     const SIZE: i32 = scpulse_core::icon::ICON_SIZE as i32;
     // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.

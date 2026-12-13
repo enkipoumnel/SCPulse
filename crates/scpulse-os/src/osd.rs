@@ -3,11 +3,12 @@ use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW,
-    EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
+    DrawTextW, EndPaint, FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+    FF_SWISS, FW_NORMAL, FW_SEMIBOLD, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -92,8 +93,8 @@ impl OsdToastWindow {
             return None;
         }
 
-        // Sleek ~91% opacity dark overlay
-        SetLayeredWindowAttributes(hwnd, 0, 232, LWA_ALPHA);
+        // Translucent dark-purple glass (~80% opacity)
+        SetLayeredWindowAttributes(hwnd, 0, 204, LWA_ALPHA);
 
         // Rounded corners (OS takes ownership of HRGN after SetWindowRgn succeeds)
         let rgn = CreateRoundRectRgn(0, 0, OSD_WIDTH + 1, OSD_HEIGHT + 1, 14, 14);
@@ -187,8 +188,8 @@ unsafe extern "system" fn osd_wnd_proc(
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
 
-            // Background #14141A
-            let bg_brush = CreateSolidBrush(rgb(20, 20, 26));
+            // Deep purple SCPulse background #130E24
+            let bg_brush = CreateSolidBrush(rgb(19, 14, 36));
             let full_rect = RECT {
                 left: 0,
                 top: 0,
@@ -198,8 +199,8 @@ unsafe extern "system" fn osd_wnd_proc(
             FillRect(hdc, &full_rect, bg_brush);
             DeleteObject(bg_brush as _);
 
-            // Signature SoundCloud Orange left accent bar #FF5500
-            let accent_brush = CreateSolidBrush(rgb(255, 85, 0));
+            // Signature SCPulse violet-purple left accent bar #B589FF
+            let accent_brush = CreateSolidBrush(rgb(181, 137, 255));
             let bar_rect = RECT {
                 left: 0,
                 top: 0,
@@ -208,6 +209,15 @@ unsafe extern "system" fn osd_wnd_proc(
             };
             FillRect(hdc, &bar_rect, accent_brush);
             DeleteObject(accent_brush as _);
+
+            // Subtle rounded violet border #5C3E98
+            let border_pen = CreatePen(PS_SOLID as i32, 1, rgb(92, 62, 152));
+            let old_pen = SelectObject(hdc, border_pen as _);
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH as i32));
+            RoundRect(hdc, 0, 0, OSD_WIDTH, OSD_HEIGHT, 14, 14);
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(border_pen as _);
 
             SetBkMode(hdc, TRANSPARENT as i32);
 
@@ -271,7 +281,7 @@ unsafe extern "system" fn osd_wnd_proc(
                 font_name.as_ptr(),
             );
             SelectObject(hdc, sub_font as _);
-            SetTextColor(hdc, rgb(165, 168, 182));
+            SetTextColor(hdc, rgb(167, 158, 192));
 
             let mut sub_rect = RECT {
                 left: 16,
@@ -288,10 +298,10 @@ unsafe extern "system" fn osd_wnd_proc(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
 
-            // Liked heart badge in SoundCloud Orange
+            // Liked heart badge in SCPulse Purple #B589FF
             if content.liked {
                 SelectObject(hdc, title_font as _);
-                SetTextColor(hdc, rgb(255, 85, 0));
+                SetTextColor(hdc, rgb(181, 137, 255));
                 let mut heart_rect = RECT {
                     left: OSD_WIDTH - 34,
                     top: 12,

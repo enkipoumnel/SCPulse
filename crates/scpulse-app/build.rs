@@ -3,10 +3,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Generates a crisp 32x32 SoundCloud-Orange SCPulse `.ico` and embeds it as the Windows `.exe` icon
-/// via `llvm-windres` (zero external image files or extra build crates needed).
+/// Generates a crisp multi-resolution (64x64 + 32x32) purple-pulse SCPulse `.ico`
+/// and embeds it as the Windows `.exe` icon via `llvm-windres`.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../scpulse-core/src/icon.rs");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -17,7 +18,7 @@ fn main() {
     let rc_path = out_dir.join("scpulse.rc");
     let obj_path = out_dir.join("scpulse_icon.o");
 
-    let ico_bytes = generate_32x32_ico();
+    let ico_bytes = generate_multi_res_ico(&[64, 32]);
     if fs::write(&ico_path, ico_bytes).is_err() {
         return;
     }
@@ -27,7 +28,6 @@ fn main() {
         return;
     }
 
-    // Try llvm-windres (LLVM-MinGW) or windres
     for tool in ["llvm-windres", "x86_64-w64-mingw32-windres", "windres"] {
         if let Ok(status) = Command::new(tool)
             .current_dir(&out_dir)
@@ -44,54 +44,65 @@ fn main() {
 
 include!("../scpulse-core/src/icon.rs");
 
-fn generate_32x32_ico() -> Vec<u8> {
-    const W: usize = 32;
-    const H: usize = 32;
+fn encode_ico_dib(size: usize) -> Vec<u8> {
     let dib_header_size: u32 = 40;
-    let xor_size: u32 = (W * H * 4) as u32;
-    let and_size: u32 = ((W / 8) * H) as u32; // 32px wide -> 4 bytes per row (already 4-byte aligned)
-    let image_bytes_size: u32 = dib_header_size + xor_size + and_size;
+    let xor_size: u32 = (size * size * 4) as u32;
+    let and_row_bytes = (size / 8).div_ceil(4) * 4;
+    let and_size: u32 = (and_row_bytes * size) as u32;
+    let mut out = Vec::with_capacity((dib_header_size + xor_size + and_size) as usize);
 
-    let mut out = Vec::with_capacity((22 + image_bytes_size) as usize);
-
-    // ICONDIR (6 bytes)
-    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
-    out.extend_from_slice(&1u16.to_le_bytes()); // type = 1 (ICO)
-    out.extend_from_slice(&1u16.to_le_bytes()); // count = 1
-
-    // ICONDIRENTRY (16 bytes)
-    out.push(W as u8);
-    out.push(H as u8);
-    out.push(0); // color count
-    out.push(0); // reserved
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bit count
-    out.extend_from_slice(&image_bytes_size.to_le_bytes());
-    out.extend_from_slice(&22u32.to_le_bytes()); // offset to DIB
-
-    // BITMAPINFOHEADER (40 bytes)
     out.extend_from_slice(&dib_header_size.to_le_bytes());
-    out.extend_from_slice(&(W as i32).to_le_bytes());
-    out.extend_from_slice(&((H * 2) as i32).to_le_bytes()); // ICO DIB height = 2 * H (XOR + AND)
+    out.extend_from_slice(&(size as i32).to_le_bytes());
+    out.extend_from_slice(&((size * 2) as i32).to_le_bytes()); // XOR + AND height
     out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bpp
+    out.extend_from_slice(&32u16.to_le_bytes()); // 32bpp BGRA
     out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
     out.extend_from_slice(&(xor_size + and_size).to_le_bytes());
-    out.extend_from_slice(&0i32.to_le_bytes()); // xppm
-    out.extend_from_slice(&0i32.to_le_bytes()); // yppm
-    out.extend_from_slice(&0u32.to_le_bytes()); // clr used
-    out.extend_from_slice(&0u32.to_le_bytes()); // clr important
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
 
-    // XOR bitmap: bottom-up BGRA pixels from the shared RGBA badge
-    let rgba = icon_rgba();
-    for y in (0..H).rev() {
-        for x in 0..W {
-            let i = (y * ICON_SIZE + x) * 4;
+    let rgba = icon_rgba_sized(size);
+    for y in (0..size).rev() {
+        for x in 0..size {
+            let i = (y * size + x) * 4;
             out.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
         }
     }
 
-    // AND mask (all 0s since 32-bit alpha channel controls transparency)
     out.resize(out.len() + and_size as usize, 0);
+    out
+}
+
+fn generate_multi_res_ico(sizes: &[usize]) -> Vec<u8> {
+    let images: Vec<(usize, Vec<u8>)> = sizes.iter().map(|&s| (s, encode_ico_dib(s))).collect();
+    let header_len = 6 + images.len() * 16;
+    let total_len: usize = header_len + images.iter().map(|(_, d)| d.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total_len);
+
+    // ICONDIR (6 bytes)
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(images.len() as u16).to_le_bytes());
+
+    // ICONDIRENTRY list (16 bytes each)
+    let mut offset = header_len as u32;
+    for (size, data) in &images {
+        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        out.push(dim);
+        out.push(dim);
+        out.push(0);
+        out.push(0);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += data.len() as u32;
+    }
+
+    for (_, data) in images {
+        out.extend_from_slice(&data);
+    }
     out
 }
