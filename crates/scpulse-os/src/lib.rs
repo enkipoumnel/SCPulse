@@ -359,13 +359,16 @@ mod platform {
     }
 
     pub fn spawn_os_integrations(
-        _config: AppConfig,
+        config: AppConfig,
         _cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
         _event_rx: broadcast::Receiver<CoreEvent>,
-        _discord_rx: broadcast::Receiver<CoreEvent>,
+        discord_rx: broadcast::Receiver<CoreEvent>,
         _ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
     ) -> OsIntegrationGuard {
-        info!("Linux OS integration layer active");
+        if config.discord_rpc_enabled {
+            discord::spawn_discord_rpc(discord_rx);
+        }
+        info!("Linux OS integration layer active (Discord RPC: {})", config.discord_rpc_enabled);
         OsIntegrationGuard
     }
 }

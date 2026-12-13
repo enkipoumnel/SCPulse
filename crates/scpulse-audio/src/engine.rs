@@ -5,7 +5,6 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink};
 use scpulse_core::StreamProtocol;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -135,6 +134,7 @@ impl AudioEngine {
                 let mut active_sink: Option<Sink> = None;
                 let mut active_cancel: Option<Arc<AtomicBool>> = None;
                 let mut current_stream: Option<(String, StreamProtocol, String)> = None;
+                let mut current_local_file: Option<(PathBuf, String)> = None;
                 let mut current_linear_vol = initial_volume.clamp(0.0, 1.0);
 
                 while let Some(msg) = rx.blocking_recv() {
@@ -147,6 +147,7 @@ impl AudioEngine {
                             start_ms,
                             record_to_cache,
                         } => {
+                            current_local_file = None;
                             current_stream = Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
                             if let Some(prev_cancel) = active_cancel.take() {
                                 prev_cancel.store(true, Ordering::Relaxed);
@@ -213,6 +214,7 @@ impl AudioEngine {
                         }
                         WorkerMsg::PlayLocalFile { path, mime_type } => {
                             current_stream = None;
+                            current_local_file = Some((path.clone(), mime_type.clone()));
                             if let Some(prev_cancel) = active_cancel.take() {
                                 prev_cancel.store(true, Ordering::Relaxed);
                             }
@@ -228,10 +230,10 @@ impl AudioEngine {
                             let base_offset_ms = Arc::new(AtomicU64::new(0));
                             match File::open(&path) {
                                 Ok(file) => {
-                                    let reader = BufReader::with_capacity(64 * 1024, file);
-                                    match SymphoniaStreamSource::try_new(
-                                        reader,
+                                    match SymphoniaStreamSource::try_new_local_file(
+                                        file,
                                         &mime_type,
+                                        0,
                                         base_offset_ms,
                                         position_ms.clone(),
                                         cancel_flag.clone(),
@@ -276,8 +278,53 @@ impl AudioEngine {
                             }
                         }
                         WorkerMsg::Seek(target_ms) => {
-                            if let Some((stream_url, protocol, mime_type)) = current_stream.clone() {
-                                let was_paused = active_sink.as_ref().is_some_and(|s| s.is_paused());
+                            let was_paused = active_sink.as_ref().is_some_and(|s| s.is_paused());
+                            if let Some((path, mime_type)) = current_local_file.clone() {
+                                if let Some(prev_cancel) = active_cancel.take() {
+                                    prev_cancel.store(true, Ordering::Relaxed);
+                                }
+                                if let Some(prev_sink) = active_sink.take() {
+                                    prev_sink.stop();
+                                }
+
+                                position_ms.store(target_ms, Ordering::Relaxed);
+                                buffered_ms.store(u64::MAX / 2, Ordering::Relaxed);
+                                track_finished.store(false, Ordering::Relaxed);
+
+                                let cancel_flag = Arc::new(AtomicBool::new(false));
+                                let base_offset_ms = Arc::new(AtomicU64::new(target_ms));
+                                if let Ok(file) = File::open(&path) {
+                                    match SymphoniaStreamSource::try_new_local_file(
+                                        file,
+                                        &mime_type,
+                                        target_ms,
+                                        base_offset_ms,
+                                        position_ms.clone(),
+                                        cancel_flag.clone(),
+                                        track_finished.clone(),
+                                    ) {
+                                        Ok(source) => {
+                                            if let Ok(sink) = Sink::try_new(&stream_handle) {
+                                                sink.set_volume(perceptual_volume(current_linear_vol));
+                                                sink.append(source);
+                                                if was_paused {
+                                                    sink.pause();
+                                                } else {
+                                                    sink.play();
+                                                }
+                                                active_sink = Some(sink);
+                                                active_cancel = Some(cancel_flag);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            error!("Local cache seek decode error: {err}");
+                                            cancel_flag.store(true, Ordering::Relaxed);
+                                        }
+                                    }
+                                }
+                            } else if let Some((stream_url, protocol, mime_type)) =
+                                current_stream.clone()
+                            {
                                 if let Some(prev_cancel) = active_cancel.take() {
                                     prev_cancel.store(true, Ordering::Relaxed);
                                 }
@@ -291,6 +338,7 @@ impl AudioEngine {
 
                                 let cancel_flag = Arc::new(AtomicBool::new(false));
                                 let base_offset_ms = Arc::new(AtomicU64::new(target_ms));
+                                let is_progressive = matches!(protocol, StreamProtocol::Progressive);
                                 let reader = spawn_ram_stream_reader(
                                     &rt_handle,
                                     http.clone(),
@@ -311,7 +359,10 @@ impl AudioEngine {
                                     cancel_flag.clone(),
                                     track_finished.clone(),
                                 ) {
-                                    Ok(source) => {
+                                    Ok(mut source) => {
+                                        if is_progressive && target_ms > 0 {
+                                            source.skip_initial_ms(target_ms);
+                                        }
                                         if let Ok(sink) = Sink::try_new(&stream_handle) {
                                             sink.set_volume(perceptual_volume(current_linear_vol));
                                             sink.append(source);

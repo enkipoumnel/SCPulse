@@ -1,7 +1,12 @@
 use scpulse_core::{CoreEvent, PlaybackStatus, Track};
 use serde_json::json;
+#[cfg(windows)]
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tracing::{debug, info};
@@ -13,7 +18,13 @@ const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
 
-/// Spawns a zero-overhead async Discord Rich Presence bridge over Windows Named Pipe (`\\.\pipe\discord-ipc-0`).
+#[cfg(windows)]
+type IpcStream = File;
+#[cfg(unix)]
+type IpcStream = UnixStream;
+
+/// Spawns a zero-overhead Discord Rich Presence bridge over Windows Named Pipe (`\\.\pipe\discord-ipc-*`)
+/// or Linux/macOS Unix domain sockets (`$XDG_RUNTIME_DIR/discord-ipc-*`, Flatpak, Snap, `/tmp`).
 /// Never blocks playback and stays completely silent when Discord is not running.
 pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
     let client_id = std::env::var("SCPULSE_DISCORD_APP_ID")
@@ -24,7 +35,7 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
     std::thread::Builder::new()
         .name("scpulse-discord-rpc".into())
         .spawn(move || {
-            let mut pipe: Option<File> = None;
+            let mut pipe: Option<IpcStream> = None;
             let mut active_track: Option<Track> = None;
             let mut nonce_counter: u64 = 1;
 
@@ -56,12 +67,18 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
                             }
                         }
                         PlaybackStatus::Playing => {
-                            if let Some(track) = snap.current_track.as_ref().or(active_track.as_ref()) {
+                            if let Some(track) = snap.current_track.as_ref().or(active_track.as_ref())
+                            {
                                 ensure_connected(&mut pipe, &client_id);
                                 if let Some(p) = pipe.as_mut() {
                                     nonce_counter += 1;
-                                    if send_playing_activity(p, track, snap.position_ms, nonce_counter)
-                                        .is_err()
+                                    if send_playing_activity(
+                                        p,
+                                        track,
+                                        snap.position_ms,
+                                        nonce_counter,
+                                    )
+                                    .is_err()
                                     {
                                         pipe = None;
                                     }
@@ -81,7 +98,8 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
         .ok();
 }
 
-fn ensure_connected(pipe: &mut Option<File>, client_id: &str) {
+#[cfg(windows)]
+fn ensure_connected(pipe: &mut Option<IpcStream>, client_id: &str) {
     if pipe.is_some() {
         return;
     }
@@ -103,8 +121,59 @@ fn ensure_connected(pipe: &mut Option<File>, client_id: &str) {
     }
 }
 
+#[cfg(unix)]
+fn ensure_connected(pipe: &mut Option<IpcStream>, client_id: &str) {
+    if pipe.is_some() {
+        return;
+    }
+
+    let mut base_dirs: Vec<String> = Vec::new();
+    for env_key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim_end_matches('/').to_string();
+            if !trimmed.is_empty() && !base_dirs.contains(&trimmed) {
+                base_dirs.push(trimmed);
+            }
+        }
+    }
+    if !base_dirs.iter().any(|d| d == "/tmp") {
+        base_dirs.push("/tmp".to_string());
+    }
+
+    let subdirs = [
+        "",
+        "/app/com.discordapp.Discord",
+        "/app/com.discordapp.DiscordCanary",
+        "/snap.discord",
+        "/snap.discord-canary",
+    ];
+
+    for dir in &base_dirs {
+        for sub in subdirs {
+            for idx in 0..10 {
+                let path = format!("{dir}{sub}/discord-ipc-{idx}");
+                if let Ok(mut stream) = UnixStream::connect(&path) {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                    let handshake = json!({
+                        "v": 1,
+                        "client_id": client_id,
+                    });
+                    if write_ipc_frame(&mut stream, OP_HANDSHAKE, &handshake).is_ok()
+                        && read_ipc_frame(&mut stream).is_ok()
+                    {
+                        info!("Connected to Discord Rich Presence on {path}");
+                        *pipe = Some(stream);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn send_playing_activity(
-    pipe: &mut File,
+    pipe: &mut IpcStream,
     track: &Track,
     position_ms: u64,
     nonce: u64,
@@ -156,13 +225,16 @@ fn send_playing_activity(
         "nonce": format!("scpulse-{nonce}"),
     });
 
-    debug!("Updating Discord Rich Presence: {} — {}", track.artist, track.title);
+    debug!(
+        "Updating Discord Rich Presence: {} — {}",
+        track.artist, track.title
+    );
     write_ipc_frame(pipe, OP_FRAME, &payload)?;
     let _ = read_ipc_frame(pipe);
     Ok(())
 }
 
-fn send_clear_activity(pipe: &mut File, nonce: u64) -> std::io::Result<()> {
+fn send_clear_activity(pipe: &mut IpcStream, nonce: u64) -> std::io::Result<()> {
     let payload = json!({
         "cmd": "SET_ACTIVITY",
         "args": {
@@ -185,13 +257,17 @@ pub(crate) fn encode_ipc_frame(opcode: u32, payload: &serde_json::Value) -> Vec<
     buf
 }
 
-fn write_ipc_frame(pipe: &mut File, opcode: u32, payload: &serde_json::Value) -> std::io::Result<()> {
+fn write_ipc_frame(
+    pipe: &mut IpcStream,
+    opcode: u32,
+    payload: &serde_json::Value,
+) -> std::io::Result<()> {
     let frame = encode_ipc_frame(opcode, payload);
     pipe.write_all(&frame)?;
     pipe.flush()
 }
 
-fn read_ipc_frame(pipe: &mut File) -> std::io::Result<(u32, Vec<u8>)> {
+fn read_ipc_frame(pipe: &mut IpcStream) -> std::io::Result<(u32, Vec<u8>)> {
     let mut header = [0u8; 8];
     pipe.read_exact(&mut header)?;
     let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);

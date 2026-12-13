@@ -6,10 +6,11 @@ use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, ReadOnlySource};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
 use thiserror::Error;
 use tracing::debug;
 
@@ -117,6 +118,135 @@ impl SymphoniaStreamSource {
         }
         debug!("Initialized Symphonia stream decoder: {sample_rate} Hz, {channels} ch");
         Ok(src)
+    }
+
+    /// Creates a seekable `SymphoniaStreamSource` from a local cached file and seeks to `start_ms`.
+    pub fn try_new_local_file(
+        file: std::fs::File,
+        mime_type: &str,
+        start_ms: u64,
+        base_offset_ms: Arc<AtomicU64>,
+        position_ms: Arc<AtomicU64>,
+        cancel_flag: Arc<AtomicBool>,
+        finished_flag: Arc<AtomicBool>,
+    ) -> Result<Self, DecodeInitError> {
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+        let mut hint = Hint::new();
+        let lower_mime = mime_type.to_ascii_lowercase();
+        if lower_mime.contains("audio/mpeg") {
+            hint.mime_type("audio/mpeg");
+            hint.with_extension("mp3");
+        } else if lower_mime.contains("mp4") || lower_mime.contains("aac") {
+            hint.with_extension("m4a");
+        }
+
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions {
+                    enable_gapless: true,
+                    ..Default::default()
+                },
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| DecodeInitError::Probe(e.to_string()))?;
+
+        let mut format = probed.format;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or(DecodeInitError::NoAudioTrack)?;
+
+        let track_id = track.id;
+        let codec_params = track.codec_params.clone();
+        let channels = codec_params
+            .channels
+            .map(|c| c.count() as u16)
+            .unwrap_or(2);
+        let sample_rate = codec_params.sample_rate.unwrap_or(44_100);
+
+        let mut need_manual_skip = false;
+        if start_ms > 0 {
+            let secs = start_ms / 1000;
+            let frac = (start_ms % 1000) as f64 / 1000.0;
+            let seek_res = format.seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time: Time::new(secs, frac),
+                    track_id: Some(track_id),
+                },
+            );
+            if seek_res.is_ok() {
+                base_offset_ms.store(start_ms, Ordering::Relaxed);
+                position_ms.store(start_ms, Ordering::Relaxed);
+            } else {
+                need_manual_skip = true;
+            }
+        }
+
+        let decoder = symphonia::default::get_codecs()
+            .make(&codec_params, &DecoderOptions::default())
+            .map_err(|e| DecodeInitError::CodecInit(e.to_string()))?;
+
+        let mut src = Self {
+            format,
+            decoder,
+            track_id,
+            channels,
+            sample_rate,
+            samples: Vec::with_capacity(4096),
+            sample_idx: 0,
+            emitted_frames: 0,
+            base_offset_ms,
+            position_ms,
+            cancel_flag,
+            finished_flag,
+        };
+
+        if need_manual_skip {
+            src.skip_initial_ms(start_ms);
+        } else {
+            let _ = src.decode_next_packet();
+        }
+        Ok(src)
+    }
+
+    /// Fast-forwards non-seekable streams (such as progressive HTTP or raw concatenated HLS cache)
+    /// by discarding decoded packets until `target_ms` is reached.
+    pub fn skip_initial_ms(&mut self, target_ms: u64) {
+        if target_ms == 0 {
+            return;
+        }
+        let mut skipped_frames: u64 = 0;
+        loop {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
+            let sr = self.sample_rate.max(8_000) as u64;
+            let skipped_ms = (skipped_frames * 1000) / sr;
+            if skipped_ms >= target_ms {
+                self.base_offset_ms.store(skipped_ms, Ordering::Relaxed);
+                self.position_ms.store(skipped_ms, Ordering::Relaxed);
+                return;
+            }
+            if !self.decode_next_packet() {
+                return;
+            }
+            let ch = self.channels.max(1) as u64;
+            let pkt_frames = (self.samples.len() as u64) / ch;
+            skipped_frames = skipped_frames.saturating_add(pkt_frames);
+            if ((skipped_frames * 1000) / self.sample_rate.max(8_000) as u64) >= target_ms {
+                let reached_ms = (skipped_frames * 1000) / self.sample_rate.max(8_000) as u64;
+                self.base_offset_ms.store(reached_ms, Ordering::Relaxed);
+                self.position_ms.store(reached_ms, Ordering::Relaxed);
+                return;
+            }
+            self.samples.clear();
+            self.sample_idx = 0;
+        }
     }
 
     fn decode_next_packet(&mut self) -> bool {

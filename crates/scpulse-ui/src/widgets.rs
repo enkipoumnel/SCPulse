@@ -1,7 +1,7 @@
 use crate::theme;
 use crate::Message;
-use iced::widget::{button, container, horizontal_space, row, svg};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::widget::{container, horizontal_space, image, row, svg};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +32,7 @@ pub enum IconKind {
     ChevronRight,
     Sliders,
     MusicNote,
+    Lyrics,
 }
 
 fn svg_handle(kind: IconKind) -> svg::Handle {
@@ -123,14 +124,24 @@ fn svg_handle(kind: IconKind) -> svg::Handle {
         IconKind::MusicNote => cached_svg!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5" fill="#ffffff" stroke="none"/><circle cx="17.5" cy="16" r="2.5" fill="#ffffff" stroke="none"/></svg>"##
         ),
+        IconKind::Lyrics => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>"##
+        ),
     }
 }
 
 /// Crisp lavender soundwave equalizer logo built from native rounded quads.
-pub fn brand_logo<'a>() -> Element<'a, Message> {
-    let heights = [7.0, 13.0, 20.0, 14.0, 22.0, 12.0, 7.0];
+/// Gently animates when audio is playing!
+pub fn brand_logo<'a>(is_playing: bool, phase: f32) -> Element<'a, Message> {
+    let base_heights = [7.0f32, 13.0, 20.0, 14.0, 22.0, 12.0, 7.0];
     let mut bars = row![].spacing(2.5).align_y(Alignment::Center);
-    for (i, h) in heights.into_iter().enumerate() {
+    for (i, base_h) in base_heights.into_iter().enumerate() {
+        let h = if is_playing {
+            let wave = ((phase + i as f32 * 0.85).sin() * 0.5 + 0.5) * 8.0 - 4.0;
+            (base_h + wave).clamp(5.0, 23.0)
+        } else {
+            base_h
+        };
         let color = if i % 2 == 0 {
             theme::ACCENT
         } else {
@@ -165,13 +176,35 @@ pub fn icon<'a>(kind: IconKind, size: f32, color: Color) -> Element<'a, Message>
         .into()
 }
 
-/// Rich gradient square artwork tile with embedded SVG music note.
+/// Track artwork cover: shows real SoundCloud album art when loaded, or sleek gradient fallback.
 pub fn track_cover<'a>(
     seed: u64,
+    artwork: Option<&image::Handle>,
     width: Length,
     height: Length,
     radius: f32,
 ) -> Element<'a, Message> {
+    if let Some(handle) = artwork {
+        return container(
+            image(handle.clone())
+                .width(width)
+                .height(height)
+                .content_fit(ContentFit::Cover),
+        )
+        .width(width)
+        .height(height)
+        .clip(true)
+        .style(move |_| container::Style {
+            border: Border {
+                color: theme::BORDER_CARD,
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..Default::default()
+        })
+        .into();
+    }
+
     let note_size = match height {
         Length::Fixed(h) if h >= 140.0 => 46.0,
         Length::Fixed(h) if h >= 70.0 => 28.0,
@@ -191,16 +224,19 @@ pub fn track_cover<'a>(
     .into()
 }
 
-/// Pure native rounded-quad audio waveform visualizer.
+/// Slim, crisp vertical SoundCloud-style audio waveform (uses real SoundCloud samples when loaded).
+/// Lightweight pure containers (zero nested buttons) so tab transitions stay instantaneous.
 pub fn waveform<'a>(
     seed: u64,
+    real_samples: Option<&[f32]>,
     progress: f32,
     is_active: bool,
+    is_playing: bool,
+    anim_phase: f32,
     bar_count: usize,
     height: f32,
-    seek_duration_ms: Option<u64>,
 ) -> Element<'a, Message> {
-    let n = bar_count.clamp(12, 64);
+    let n = bar_count.clamp(20, 96);
     let played_cutoff = if is_active {
         (progress.clamp(0.0, 1.0) * n as f32) as usize
     } else {
@@ -214,21 +250,31 @@ pub fn waveform<'a>(
     let mut bars = row![]
         .spacing(2)
         .align_y(Alignment::Center)
-        .width(Length::Fill)
         .height(Length::Fixed(height));
 
     for i in 0..n {
-        let t = i as f32 / n as f32;
-        let env = 0.32
-            + 0.48 * (t * std::f32::consts::PI).sin()
-            + 0.20 * ((t * 7.5 + (seed % 11) as f32).sin().abs());
+        let mut amp = if let Some(samples) = real_samples.filter(|s| !s.is_empty()) {
+            let idx = (i * samples.len()) / n;
+            samples[idx.min(samples.len() - 1)].clamp(0.10, 1.0)
+        } else {
+            let t = i as f32 / n as f32;
+            let env = 0.25
+                + 0.45 * (t * std::f32::consts::PI).sin()
+                + 0.20 * ((t * 9.0 + (seed % 11) as f32).sin().abs());
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let noise = ((rng >> 33) as f32) / (u32::MAX as f32);
+            (0.12 + env * (0.28 + 0.72 * noise)).clamp(0.12, 1.0)
+        };
 
-        rng = rng
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let noise = ((rng >> 33) as f32) / (u32::MAX as f32);
-        let amp = (0.16 + env * (0.34 + 0.66 * noise)).clamp(0.16, 1.0);
-        let bar_h = (height * amp).max(4.0);
+        // Subtle live playhead pulse while playing
+        if is_active && is_playing && i.abs_diff(played_cutoff) <= 2 {
+            let pulse = ((anim_phase + i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.22;
+            amp = (amp + pulse).min(1.0);
+        }
+
+        let bar_h = (height * amp).max(3.0);
 
         let color = if is_active && i <= played_cutoff {
             if i == played_cutoff {
@@ -241,47 +287,29 @@ pub fn waveform<'a>(
         } else if is_active {
             Color::from_rgba(1.0, 1.0, 1.0, 0.22)
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.16)
         };
 
-        let bar_visual = container(horizontal_space())
-            .width(Length::Fill)
-            .height(Length::Fixed(bar_h))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(color)),
-                border: Border {
-                    radius: 999.0.into(),
+        bars = bars.push(
+            container(horizontal_space())
+                .width(Length::Fixed(2.5))
+                .height(Length::Fixed(bar_h))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(color)),
+                    border: Border {
+                        radius: 1.5.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            });
-
-        if let Some(dur_ms) = seek_duration_ms.filter(|&d| d > 0) {
-            let target_ms = (((i as f64 + 0.5) / n as f64) * dur_ms as f64) as u64;
-            let bar_btn = button(
-                container(bar_visual)
-                    .width(Length::Fill)
-                    .height(Length::Fixed(height))
-                    .align_y(Alignment::Center),
-            )
-            .on_press(Message::SeekToMs(target_ms))
-            .width(Length::FillPortion(1))
-            .height(Length::Fixed(height))
-            .padding(0)
-            .style(|_, _| button::Style {
-                background: None,
-                ..Default::default()
-            });
-            bars = bars.push(bar_btn);
-        } else {
-            bars = bars.push(
-                container(bar_visual)
-                    .width(Length::FillPortion(1))
-                    .height(Length::Fixed(height))
-                    .align_y(Alignment::Center),
-            );
-        }
+                }),
+        );
     }
 
-    bars.into()
+    container(bars)
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .clip(true)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
 }
