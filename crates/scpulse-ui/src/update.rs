@@ -205,13 +205,9 @@ impl ScPulseUi {
             }
             Message::ArtistAvatarLoaded(artist_id, maybe_handle) => {
                 if let Some(handle) = maybe_handle {
-                    if self
-                        .artist_profile
-                        .as_ref()
-                        .is_some_and(|p| p.id == artist_id)
-                    {
-                        self.artist_avatar = Some((artist_id, handle));
-                    }
+                    self.artist_avatar_cache.insert(artist_id, handle);
+                } else {
+                    self.artist_avatar_requested.remove(&artist_id);
                 }
                 Task::none()
             }
@@ -570,6 +566,19 @@ impl ScPulseUi {
                 }
                 Task::none()
             }
+            Message::ToggleFavoriteArtist(artist) => {
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::ToggleFavoriteArtist(Box::new(artist)));
+                Task::none()
+            }
+            Message::StartMyWave(refresh) => {
+                if refresh || self.wave_tracks.is_empty() {
+                    self.wave_loading = true;
+                }
+                let _ = self.cmd_tx.send(PlayerCommand::StartMyWave { refresh });
+                Task::none()
+            }
             Message::OpenExternalUrl(url) => {
                 if url.starts_with("https://") {
                     let _ = self.cmd_tx.send(PlayerCommand::OpenExternalUrl(url));
@@ -875,6 +884,19 @@ impl ScPulseUi {
                 let media_task = self.prefetch_visible_media();
                 Task::batch([avatar_task, media_task])
             }
+            CoreEvent::FavoriteArtistsUpdated(artists) => {
+                self.favorite_artists = artists;
+                if self.active_tab == ActiveTab::Artists {
+                    self.prefetch_artist_avatars()
+                } else {
+                    Task::none()
+                }
+            }
+            CoreEvent::WaveUpdated { tracks, .. } => {
+                self.wave_loading = false;
+                self.wave_tracks = tracks;
+                self.prefetch_visible_media()
+            }
             CoreEvent::LikeToggled {
                 track_id, liked, ..
             } => {
@@ -962,6 +984,7 @@ impl ScPulseUi {
                 self.is_searching = false;
                 self.is_syncing = false;
                 self.artist_loading = false;
+                self.wave_loading = false;
                 self.banner_action = BannerAction::None;
                 self.status_banner = Some(err);
                 Task::none()

@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::models::{ArtistProfile, Playlist, Track, UserProfile};
+use crate::models::{ArtistProfile, FavoriteArtist, Playlist, Track, UserProfile};
 
 /// Window lifecycle commands from the System Tray into the `iced` GUI daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,10 @@ pub enum PlayerCommand {
         artist_name: String,
         track_permalink_url: Option<String>,
     },
+    ToggleFavoriteArtist(Box<FavoriteArtist>),
+    StartMyWave {
+        refresh: bool,
+    },
     SetOutputDevice(Option<String>),
     SetAutostart(bool),
     UpdateConfig(Box<AppConfig>),
@@ -104,6 +108,11 @@ pub enum CoreEvent {
         tracks: Vec<Track>,
     },
     ArtistLoaded(Box<ArtistProfile>),
+    FavoriteArtistsUpdated(Vec<FavoriteArtist>),
+    WaveUpdated {
+        tracks: Vec<Track>,
+        auto_started: bool,
+    },
     LikeToggled {
         track_id: u64,
         title: String,

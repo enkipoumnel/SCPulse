@@ -1,7 +1,7 @@
 use scpulse_audio::{AudioDiskCache, AudioEngine};
 use scpulse_core::{
-    AppConfig, ArtistProfile, CoreEvent, CredentialStore, LocalDb, PlaybackStatus, PlayerCommand,
-    PlayerSnapshot, Playlist, RepeatMode, Track, UserProfile,
+    AppConfig, ArtistProfile, CoreEvent, CredentialStore, FavoriteArtist, LocalDb, PlaybackStatus,
+    PlayerCommand, PlayerSnapshot, Playlist, RepeatMode, Track, UserProfile,
 };
 use scpulse_sc::{
     login_via_temporary_webview, solve_datadome_captcha_in_window, ResolvedResource,
@@ -61,6 +61,12 @@ enum BgResult {
         likes: Option<Result<Vec<Track>, scpulse_sc::ScError>>,
         playlists: Option<Result<Vec<Playlist>, scpulse_sc::ScError>>,
         stream_feed: Option<Result<Vec<Track>, scpulse_sc::ScError>>,
+        followings: Option<Result<Vec<FavoriteArtist>, scpulse_sc::ScError>>,
+        client_id: Option<String>,
+    },
+    WaveGenerated {
+        res: Result<Vec<Track>, scpulse_sc::ScError>,
+        auto_start: bool,
         client_id: Option<String>,
     },
     SearchFinished {
@@ -91,6 +97,8 @@ pub struct CoreController {
     liked_ids: HashSet<u64>,
     liked_tracks: Vec<Track>,
     playlists: Vec<Playlist>,
+    favorite_artists: Vec<FavoriteArtist>,
+    wave_tracks: Vec<Track>,
     queue: Vec<Track>,
     queue_index: usize,
     status: PlaybackStatus,
@@ -159,6 +167,8 @@ impl CoreController {
             .unwrap_or_default()
             .as_nanos() as u64;
 
+        let favorite_artists = db.load_favorite_artists();
+
         let controller = Self {
             db,
             config,
@@ -169,6 +179,8 @@ impl CoreController {
             liked_ids,
             liked_tracks,
             playlists,
+            favorite_artists,
+            wave_tracks: Vec::new(),
             queue: Vec::new(),
             queue_index: 0,
             status: PlaybackStatus::Stopped,
@@ -432,6 +444,40 @@ impl CoreController {
                     let client_id = sc.current_client_id().await;
                     let _ = bg_tx.send(BgResult::ArtistLoaded { res, client_id });
                 });
+            }
+            PlayerCommand::ToggleFavoriteArtist(artist) => {
+                let artist = *artist;
+                if let Some(pos) = self.favorite_artists.iter().position(|a| a.id == artist.id) {
+                    let removed = self.favorite_artists.remove(pos);
+                    let _ = self.db.save_favorite_artists(&self.favorite_artists);
+                    let _ = self.event_tx.send(CoreEvent::FavoriteArtistsUpdated(
+                        self.favorite_artists.clone(),
+                    ));
+                    let _ = self.event_tx.send(CoreEvent::Notice(format!(
+                        "{} удалён из избранных артистов",
+                        removed.username
+                    )));
+                } else {
+                    let name = artist.username.clone();
+                    self.favorite_artists.insert(0, artist);
+                    let _ = self.db.save_favorite_artists(&self.favorite_artists);
+                    let _ = self.event_tx.send(CoreEvent::FavoriteArtistsUpdated(
+                        self.favorite_artists.clone(),
+                    ));
+                    let _ = self.event_tx.send(CoreEvent::Notice(format!(
+                        "{name} добавлен в избранные артисты"
+                    )));
+                }
+            }
+            PlayerCommand::StartMyWave { refresh } => {
+                if !refresh && !self.wave_tracks.is_empty() {
+                    self.queue = self.wave_tracks.clone();
+                    self.emit_queue();
+                    self.queue_index = 0;
+                    self.start_current_track().await;
+                } else {
+                    self.spawn_generate_wave(true);
+                }
             }
             PlayerCommand::SetOutputDevice(dev) => {
                 self.config.output_device = dev.clone();

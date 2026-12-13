@@ -4,6 +4,7 @@ use iced::widget::{column, container, row, text, tooltip};
 use iced::{Element, Length};
 
 mod artist;
+mod artists;
 mod center;
 mod fullscreen;
 mod home;
@@ -14,6 +15,7 @@ mod settings;
 mod sidebar;
 mod track_list;
 use artist::*;
+use artists::*;
 use center::*;
 use fullscreen::*;
 use home::*;

@@ -45,6 +45,7 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
     let cached_likes = db.load_liked_tracks();
     let cached_playlists = db.load_playlists();
     let cached_history = db.load_history();
+    let cached_favorite_artists = db.load_favorite_artists();
     let output_devices = list_output_devices();
     let disk_cache = AudioDiskCache::new(db.data_dir(), config.offline_cache_max_mb);
     let cache_size_bytes = disk_cache.total_size_bytes();
@@ -77,6 +78,7 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
         liked_tracks: cached_likes,
         playlists: cached_playlists,
         history_tracks: cached_history,
+        favorite_artists: cached_favorite_artists,
         output_devices,
         cache_size_bytes,
         cmd_tx: core.cmd_tx.clone(),

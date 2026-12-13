@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::models::{Playlist, Track, UserProfile};
+use crate::models::{FavoriteArtist, Playlist, Track, UserProfile};
 use anyhow::{Context, Result};
 use redb::{Database, ReadableTable, TableDefinition};
 use std::path::PathBuf;
@@ -11,6 +11,8 @@ const PROFILE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("user_p
 const LIKES_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("liked_tracks");
 const PLAYLISTS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("playlists");
 const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("play_history");
+const FAVORITE_ARTISTS_TABLE: TableDefinition<u32, &[u8]> =
+    TableDefinition::new("favorite_artists");
 
 pub const MAX_HISTORY_ENTRIES: usize = 200;
 
@@ -42,6 +44,7 @@ impl LocalDb {
             let _ = write_txn.open_table(LIKES_TABLE)?;
             let _ = write_txn.open_table(PLAYLISTS_TABLE)?;
             let _ = write_txn.open_table(HISTORY_TABLE)?;
+            let _ = write_txn.open_table(FAVORITE_ARTISTS_TABLE)?;
         }
         write_txn.commit()?;
 
@@ -234,6 +237,41 @@ impl LocalDb {
             }
         }
         tracks
+    }
+
+    pub fn save_favorite_artists(&self, artists: &[FavoriteArtist]) -> Result<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(FAVORITE_ARTISTS_TABLE)?;
+            let keys: Vec<u32> = table.iter()?.flatten().map(|(k, _)| k.value()).collect();
+            for k in keys {
+                let _ = table.remove(k)?;
+            }
+            for (idx, artist) in artists.iter().enumerate() {
+                let bytes = serde_json::to_vec(artist)?;
+                table.insert(idx as u32, bytes.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_favorite_artists(&self) -> Vec<FavoriteArtist> {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return Vec::new();
+        };
+        let Ok(table) = read_txn.open_table(FAVORITE_ARTISTS_TABLE) else {
+            return Vec::new();
+        };
+        let mut artists = Vec::new();
+        if let Ok(iter) = table.iter() {
+            for item in iter.flatten() {
+                if let Ok(a) = serde_json::from_slice::<FavoriteArtist>(item.1.value()) {
+                    artists.push(a);
+                }
+            }
+        }
+        artists
     }
 }
 

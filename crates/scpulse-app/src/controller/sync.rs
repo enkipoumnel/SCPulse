@@ -11,15 +11,16 @@ impl CoreController {
         let bg_tx = self.bg_tx.clone();
         tokio::spawn(async move {
             let profile = sc.get_me().await;
-            let (likes, playlists, stream_feed) = match &profile {
+            let (likes, playlists, stream_feed, followings) = match &profile {
                 Ok(prof) => {
                     let uid = prof.id;
                     let likes = Some(sc.get_liked_tracks(uid, 2_000).await);
                     let playlists = Some(sc.get_user_playlists(uid).await);
                     let stream_feed = Some(sc.get_stream_feed(40).await);
-                    (likes, playlists, stream_feed)
+                    let followings = Some(sc.get_user_followings(uid, 200).await);
+                    (likes, playlists, stream_feed, followings)
                 }
-                Err(_) => (None, None, None),
+                Err(_) => (None, None, None, None),
             };
             let client_id = sc.current_client_id().await;
             let _ = bg_tx.send(BgResult::SyncCompleted {
@@ -27,6 +28,50 @@ impl CoreController {
                 likes,
                 playlists,
                 stream_feed,
+                followings,
+                client_id,
+            });
+        });
+    }
+
+    pub(super) fn spawn_generate_wave(&mut self, auto_start: bool) {
+        if self.liked_tracks.is_empty() {
+            if auto_start {
+                let _ = self.event_tx.send(CoreEvent::Error(
+                    "Добавьте хотя бы один трек в Избранное, чтобы запустить «Мою волну».".into(),
+                ));
+            }
+            return;
+        }
+        // Pick up to 5 varied seed tracks from the user's likes using fast xorshift64
+        let len = self.liked_tracks.len();
+        let mut seed_ids = Vec::with_capacity(5);
+        let mut used = HashSet::new();
+        let desired = len.min(5);
+        for _ in 0..(desired * 4) {
+            if seed_ids.len() >= desired {
+                break;
+            }
+            let mut x = self.rng_seed.max(1);
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.rng_seed = x;
+            let idx = (x as usize) % len;
+            let id = self.liked_tracks[idx].id;
+            if used.insert(id) {
+                seed_ids.push(id);
+            }
+        }
+        let exclude_ids = self.liked_ids.clone();
+        let sc = self.sc.clone();
+        let bg_tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            let res = sc.generate_like_wave(&seed_ids, &exclude_ids, 36).await;
+            let client_id = sc.current_client_id().await;
+            let _ = bg_tx.send(BgResult::WaveGenerated {
+                res,
+                auto_start,
                 client_id,
             });
         });
@@ -89,6 +134,7 @@ impl CoreController {
                 likes,
                 playlists,
                 stream_feed,
+                followings,
                 client_id,
             } => {
                 self.persist_client_id_value(client_id);
@@ -174,7 +220,80 @@ impl CoreController {
                     }
                 }
 
+                if let Some(follow_res) = followings {
+                    match follow_res {
+                        Ok(sc_followed) => {
+                            let mut existing_ids: HashSet<u64> =
+                                self.favorite_artists.iter().map(|a| a.id).collect();
+                            for artist in sc_followed {
+                                if existing_ids.insert(artist.id) {
+                                    self.favorite_artists.push(artist);
+                                }
+                            }
+                            let _ = self.db.save_favorite_artists(&self.favorite_artists);
+                            let _ = self.event_tx.send(CoreEvent::FavoriteArtistsUpdated(
+                                self.favorite_artists.clone(),
+                            ));
+                            info!(
+                                "Synced {} favorite/followed SoundCloud artists",
+                                self.favorite_artists.len()
+                            );
+                        }
+                        Err(err) => {
+                            warn!("Failed to sync SoundCloud followings: {err}");
+                        }
+                    }
+                }
+
+                if self.wave_tracks.is_empty() && !self.liked_tracks.is_empty() {
+                    self.spawn_generate_wave(false);
+                }
+
                 let _ = self.event_tx.send(CoreEvent::SyncFinished { ok: sync_ok });
+            }
+            BgResult::WaveGenerated {
+                res,
+                auto_start,
+                client_id,
+            } => {
+                self.persist_client_id_value(client_id);
+                match res {
+                    Ok(mut tracks) => {
+                        for t in &mut tracks {
+                            if self.liked_ids.contains(&t.id) {
+                                t.liked = true;
+                            }
+                        }
+                        // Shuffle Wave tracks with Fisher-Yates so every run feels fresh
+                        for i in (1..tracks.len()).rev() {
+                            let mut x = self.rng_seed.max(1);
+                            x ^= x << 13;
+                            x ^= x >> 7;
+                            x ^= x << 17;
+                            self.rng_seed = x;
+                            let j = (x as usize) % (i + 1);
+                            tracks.swap(i, j);
+                        }
+                        self.wave_tracks = tracks.clone();
+                        let _ = self.event_tx.send(CoreEvent::WaveUpdated {
+                            tracks: tracks.clone(),
+                            auto_started: auto_start,
+                        });
+                        if auto_start && !tracks.is_empty() {
+                            self.queue = tracks;
+                            self.emit_queue();
+                            self.queue_index = 0;
+                            self.start_current_track().await;
+                        }
+                    }
+                    Err(err) => {
+                        if auto_start {
+                            let _ = self.event_tx.send(CoreEvent::Error(format!(
+                                "Не удалось собрать «Мою волну»: {err}"
+                            )));
+                        }
+                    }
+                }
             }
             BgResult::SearchFinished {
                 query,

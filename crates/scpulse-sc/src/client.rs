@@ -3,7 +3,9 @@ use crate::api_types::{
     RawUser, StreamFeedItem, StreamUrlResponse,
 };
 use reqwest::{header, StatusCode};
-use scpulse_core::{ArtistProfile, Playlist, StreamProtocol, Track, Transcoding, UserProfile};
+use scpulse_core::{
+    ArtistProfile, FavoriteArtist, Playlist, StreamProtocol, Track, Transcoding, UserProfile,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -401,6 +403,93 @@ impl SoundCloudClient {
             .filter(|t| !t.is_stub())
             .map(|t| t.into_track(false))
             .collect())
+    }
+
+    /// Fetches artists that the authenticated user follows on SoundCloud (`GET /users/{id}/followings`).
+    pub async fn get_user_followings(
+        &self,
+        user_id: u64,
+        max_total: usize,
+    ) -> Result<Vec<FavoriteArtist>, ScError> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut next_url = Some(format!(
+            "{SC_API_V2}/users/{user_id}/followings?limit=100&linked_partitioning=1"
+        ));
+
+        while let Some(url) = next_url {
+            if out.len() >= max_total {
+                break;
+            }
+            let page: PaginatedResponse<RawArtistUser> = self.api_get_json(&url).await?;
+            for user in page.collection {
+                if user.id > 0 && seen.insert(user.id) {
+                    let verified =
+                        user.verified || user.badges.as_ref().is_some_and(|b| b.verified);
+                    let permalink_url = if !user.permalink_url.is_empty() {
+                        user.permalink_url
+                    } else if !user.permalink.is_empty() {
+                        format!("{SC_BASE_WEB}/{}", user.permalink)
+                    } else {
+                        SC_BASE_WEB.to_string()
+                    };
+                    out.push(FavoriteArtist {
+                        id: user.id,
+                        username: user.username,
+                        permalink: user.permalink,
+                        permalink_url,
+                        avatar_url: user.avatar_url,
+                        followers_count: user.followers_count,
+                        verified,
+                    });
+                }
+            }
+            next_url = page.next_href.filter(|h| !h.is_empty());
+        }
+        Ok(out)
+    }
+
+    /// Generates a VK-Music-style personalized "My Wave" playlist by pulling related tracks
+    /// from multiple liked seed tracks concurrently, deduplicating, and prioritizing fresh
+    /// discoveries not yet in the user's likes.
+    pub async fn generate_like_wave(
+        &self,
+        seed_ids: &[u64],
+        exclude_ids: &HashSet<u64>,
+        target_count: usize,
+    ) -> Result<Vec<Track>, ScError> {
+        let mut handles = Vec::new();
+        for &seed_id in seed_ids.iter().take(5) {
+            let sc = self.clone();
+            handles.push(tokio::spawn(async move {
+                sc.get_track_station(seed_id, 15).await
+            }));
+        }
+
+        let mut fresh = Vec::new();
+        let mut fallback = Vec::new();
+        let mut seen = HashSet::new();
+
+        for h in handles {
+            if let Ok(Ok(tracks)) = h.await {
+                for t in tracks {
+                    if !seen.insert(t.id) {
+                        continue;
+                    }
+                    if exclude_ids.contains(&t.id) {
+                        fallback.push(t);
+                    } else {
+                        fresh.push(t);
+                    }
+                }
+            }
+        }
+
+        if fresh.len() < 12 {
+            fresh.extend(fallback);
+        }
+        fresh.truncate(target_count);
+        Ok(fresh)
     }
 
     /// Fetches related tracks for endless SoundCloud Track Station autoplay (`GET /tracks/{id}/related`).

@@ -34,96 +34,99 @@ pub(super) fn build_home_view(app: &ScPulseUi) -> Element<'_, Message> {
 }
 
 pub(super) fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
-    let featured = app.home_featured_tracks();
-    let count = featured.len().max(1);
-    let active_idx = app.hero_index.min(count - 1);
+    let current_id = app.snapshot.current_track.as_ref().map(|t| t.id);
+    let is_wave_active = current_id.is_some_and(|cid| app.wave_tracks.iter().any(|t| t.id == cid));
+    let is_wave_playing = is_wave_active && app.snapshot.status == scpulse_core::PlaybackStatus::Playing;
 
-    let featured_track = featured.get(active_idx).cloned();
-    let (badge, title, subtitle, seed, is_liked, art_handle) =
-        if let Some(ref track) = featured_track {
-            (
-                "Новый релиз",
-                truncate_str(&track.title, 34),
-                truncate_str(&track.artist, 36),
-                track.id,
-                track.liked,
-                app.artwork_cache.get(&track.id),
+    let display_track = if is_wave_active {
+        app.snapshot.current_track.as_ref()
+    } else {
+        app.wave_tracks.first()
+    };
+
+    let seed = display_track.map(|t| t.id).unwrap_or(777);
+    let art_handle = display_track.and_then(|t| app.artwork_cache.get(&t.id));
+
+    let badge = if is_wave_playing {
+        "● В эфире • Моя волна"
+    } else {
+        "✦ Моя волна • по вашим лайкам"
+    };
+
+    let subtitle = if is_wave_active {
+        if let Some(cur) = &app.snapshot.current_track {
+            format!(
+                "Сейчас на волне: {} — {}",
+                truncate_str(&cur.artist, 22),
+                truncate_str(&cur.title, 28)
             )
         } else {
-            (
-                "SCPulse • Zero-VRAM Audio",
-                "Откройте свою музыку".to_string(),
-                "Войдите в SoundCloud или найдите трек через поиск сверху".to_string(),
-                0,
-                false,
-                None,
-            )
-        };
+            "Персональный поток рекомендаций по вашим лайкам".to_string()
+        }
+    } else if app.wave_loading {
+        "Подбираем свежие треки по вашим лайкам…".to_string()
+    } else if !app.wave_tracks.is_empty() {
+        format!(
+            "Подобрано {} треков на основе ваших {} лайков — бесконечный поток",
+            app.wave_tracks.len(),
+            app.liked_tracks.len()
+        )
+    } else if !app.liked_tracks.is_empty() {
+        format!(
+            "Персональные рекомендации на основе ваших {} лайков",
+            app.liked_tracks.len()
+        )
+    } else {
+        "Ставьте лайки трекам, чтобы настроить «Мою волну»".to_string()
+    };
 
-    let mut dots = row![].spacing(6).align_y(Alignment::Center);
-    let dot_count = featured.len().clamp(1, 5);
-    if dot_count > 1 {
-        dots = dots.push(
-            button(text("‹").size(14))
-                .on_press(Message::HeroStep(-1))
-                .padding([2, 6])
-                .style(theme::ghost_icon_button(false)),
-        );
-    }
-    for i in 0..dot_count {
-        let is_active = i == active_idx;
-        dots = dots.push(
-            button(horizontal_space())
-                .on_press(Message::SelectHero(i))
-                .width(Length::Fixed(if is_active { 20.0 } else { 8.0 }))
-                .height(Length::Fixed(8.0))
-                .padding(0)
-                .style(theme::carousel_dot(is_active)),
-        );
-    }
-    if dot_count > 1 {
-        dots = dots.push(
-            button(text("›").size(14))
-                .on_press(Message::HeroStep(1))
-                .padding([2, 6])
-                .style(theme::ghost_icon_button(false)),
-        );
-    }
+    let cta_label = if app.wave_loading {
+        "Подбираем…"
+    } else if is_wave_playing {
+        "Пауза"
+    } else if is_wave_active {
+        "Продолжить волну"
+    } else {
+        "Запустить волну"
+    };
 
     let cta_row = row![
         button(
             row![
-                widgets::icon(IconKind::Play, 12.0, theme::TEXT_ON_ACCENT),
-                text("Слушать").size(13),
+                widgets::icon(
+                    if is_wave_playing {
+                        IconKind::Pause
+                    } else {
+                        IconKind::Play
+                    },
+                    12.0,
+                    theme::TEXT_ON_ACCENT,
+                ),
+                text(cta_label).size(13),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
-        .on_press(Message::PlayHero)
-        .padding([8, 18])
+        .on_press(if is_wave_active {
+            Message::TogglePlayPause
+        } else {
+            Message::StartMyWave(false)
+        })
+        .padding([9, 20])
         .style(theme::hero_cta_button),
         tip(
-            button(widgets::icon(
-                if is_liked {
-                    IconKind::HeartFilled
-                } else {
-                    IconKind::Heart
-                },
-                14.0,
-                if is_liked {
-                    theme::ACCENT_BRIGHT
-                } else {
-                    theme::TEXT_PRIMARY
-                },
-            ))
-            .on_press_maybe(featured_track.map(Message::ToggleLikeTrack))
-            .padding(8)
+            button(
+                row![
+                    widgets::icon(IconKind::Sync, 12.0, theme::TEXT_PRIMARY),
+                    text("Обновить волну").size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::StartMyWave(true))
+            .padding([8, 14])
             .style(theme::pill_subtle_button),
-            if is_liked {
-                "Убрать из избранного"
-            } else {
-                "Добавить в избранное"
-            },
+            "Собрать новые рекомендации по другим лайкнутым трекам",
         ),
     ]
     .spacing(10)
@@ -131,10 +134,10 @@ pub(super) fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
 
     let left_col = column![
         text(badge).size(12).color(theme::ACCENT_BRIGHT),
-        text(title).size(26).color(theme::TEXT_PRIMARY),
+        text("Моя волна").size(30).color(theme::TEXT_PRIMARY),
         text(subtitle).size(13).color(theme::TEXT_SECONDARY),
         vertical_space(),
-        row![cta_row, horizontal_space(), dots].align_y(Alignment::End),
+        cta_row,
     ]
     .spacing(6)
     .width(Length::Fill)
@@ -147,20 +150,34 @@ pub(super) fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
             .height(Length::Fill)
             .into()
     } else {
+        let wave_bars = widgets::waveform(
+            seed.wrapping_add(31),
+            None,
+            if is_wave_playing { 0.65 } else { 0.35 },
+            true,
+            is_wave_playing,
+            app.anim_phase,
+            28,
+            64.0,
+        );
         let hero_art = widgets::track_cover(
             seed,
             art_handle,
-            Length::Fixed(136.0),
-            Length::Fixed(136.0),
-            16.0,
+            Length::Fixed(128.0),
+            Length::Fixed(128.0),
+            18.0,
         );
-        row![left_col, hero_art]
-            .spacing(20)
-            .align_y(Alignment::Center)
-            .padding(22)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        row![
+            left_col,
+            container(wave_bars).width(Length::Fixed(120.0)),
+            hero_art
+        ]
+        .spacing(18)
+        .align_y(Alignment::Center)
+        .padding(22)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     };
 
     container(content)

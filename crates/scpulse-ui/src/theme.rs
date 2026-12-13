@@ -589,6 +589,7 @@ pub fn card_interactive_button(_theme: &Theme, status: button::Status) -> button
     }
 }
 
+#[allow(dead_code)]
 pub fn carousel_dot(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if active {

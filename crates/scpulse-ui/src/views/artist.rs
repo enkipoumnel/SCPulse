@@ -235,6 +235,42 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
         "Перемешать треки артиста",
     ));
 
+    let is_fav_artist = app.favorite_artists.iter().any(|a| a.id == profile.id);
+    action_row = action_row.push(
+        button(
+            row![
+                widgets::icon(
+                    if is_fav_artist {
+                        IconKind::HeartFilled
+                    } else {
+                        IconKind::Heart
+                    },
+                    13.0,
+                    if is_fav_artist {
+                        theme::TEXT_ON_ACCENT
+                    } else {
+                        theme::TEXT_PRIMARY
+                    },
+                ),
+                text(if is_fav_artist {
+                    "В избранном"
+                } else {
+                    "В избранное"
+                })
+                .size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleFavoriteArtist(profile.to_favorite()))
+        .padding([8, 16])
+        .style(if is_fav_artist {
+            theme::primary_button
+        } else {
+            theme::pill_subtle_button
+        }),
+    );
+
     action_row = action_row.push(
         button(
             row![

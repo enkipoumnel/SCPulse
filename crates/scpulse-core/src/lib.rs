@@ -13,7 +13,8 @@ pub use events::{
     CoreEvent, PlaybackStatus, PlayerCommand, PlayerSnapshot, RepeatMode, UiWindowCommand,
 };
 pub use models::{
-    format_duration_ms, ArtistProfile, Playlist, StreamProtocol, Track, Transcoding, UserProfile,
+    format_duration_ms, ArtistProfile, FavoriteArtist, Playlist, StreamProtocol, Track,
+    Transcoding, UserProfile,
 };
 
 /// Resolves the canonical local application data directory shared by `LocalDb`,

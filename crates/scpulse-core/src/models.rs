@@ -110,4 +110,36 @@ impl ArtistProfile {
                 .replace("-badge.", "-t500x500.")
         })
     }
+
+    pub fn to_favorite(&self) -> FavoriteArtist {
+        FavoriteArtist {
+            id: self.id,
+            username: self.username.clone(),
+            permalink: self.permalink.clone(),
+            permalink_url: self.permalink_url.clone(),
+            avatar_url: self.avatar_url.clone(),
+            followers_count: self.followers_count,
+            verified: self.verified,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FavoriteArtist {
+    pub id: u64,
+    pub username: String,
+    pub permalink: String,
+    pub permalink_url: String,
+    pub avatar_url: Option<String>,
+    pub followers_count: u64,
+    pub verified: bool,
+}
+
+impl FavoriteArtist {
+    pub fn avatar_medium(&self) -> Option<String> {
+        self.avatar_url.as_ref().map(|url| {
+            url.replace("-large.", "-t300x300.")
+                .replace("-badge.", "-t300x300.")
+        })
+    }
 }

@@ -9,8 +9,8 @@ use iced::widget::{image, scrollable, text_input};
 use iced::{window, Element, Size, Subscription, Task, Theme};
 use scpulse_core::lyrics::LyricsState;
 use scpulse_core::{
-    AppConfig, ArtistProfile, CoreEvent, OsdCorner, PlaybackStatus, PlayerCommand, PlayerSnapshot,
-    Playlist, RepeatMode, Track, UiWindowCommand,
+    AppConfig, ArtistProfile, CoreEvent, FavoriteArtist, OsdCorner, PlaybackStatus, PlayerCommand,
+    PlayerSnapshot, Playlist, RepeatMode, Track, UiWindowCommand,
 };
 use scpulse_sc::media::{self, MediaHttpClient};
 use std::collections::{HashMap, HashSet};
@@ -41,6 +41,7 @@ pub enum ActiveTab {
     Queue,
     Lyrics,
     Artist,
+    Artists,
     Settings,
 }
 
@@ -104,6 +105,8 @@ pub enum Message {
     PlayArtistPopular(usize),
     ShuffleArtistTracks,
     PlayArtistLatest(usize),
+    ToggleFavoriteArtist(FavoriteArtist),
+    StartMyWave(bool),
     OpenExternalUrl(String),
 
     // Playback Controls
@@ -166,6 +169,7 @@ pub struct GuiLaunchArgs {
     pub liked_tracks: Vec<Track>,
     pub playlists: Vec<Playlist>,
     pub history_tracks: Vec<Track>,
+    pub favorite_artists: Vec<FavoriteArtist>,
     pub output_devices: Vec<String>,
     pub cache_size_bytes: u64,
     pub cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
@@ -198,6 +202,9 @@ pub struct ScPulseUi {
     pub(crate) stream_feed: Vec<Track>,
     pub(crate) search_results: Vec<Track>,
     pub(crate) history_tracks: Vec<Track>,
+    pub(crate) favorite_artists: Vec<FavoriteArtist>,
+    pub(crate) wave_tracks: Vec<Track>,
+    pub(crate) wave_loading: bool,
     pub(crate) active_queue: Vec<Track>,
     pub(crate) output_devices: Vec<String>,
     pub(crate) cache_size_bytes: u64,
@@ -208,7 +215,8 @@ pub struct ScPulseUi {
     pub(crate) artist_profile: Option<ArtistProfile>,
     pub(crate) artist_loading: bool,
     pub(crate) artist_loading_name: Option<String>,
-    pub(crate) artist_avatar: Option<(u64, image::Handle)>,
+    pub(crate) artist_avatar_cache: HashMap<u64, image::Handle>,
+    artist_avatar_requested: HashSet<u64>,
     pub(crate) artist_show_all_popular: bool,
     pub(crate) waveform_cache: HashMap<u64, Vec<f32>>,
     waveform_requested: HashSet<u64>,
@@ -273,6 +281,9 @@ impl ScPulseUi {
             stream_feed: Vec::new(),
             search_results: Vec::new(),
             history_tracks: args.history_tracks,
+            favorite_artists: args.favorite_artists,
+            wave_tracks: Vec::new(),
+            wave_loading: false,
             active_queue: Vec::new(),
             output_devices: args.output_devices,
             cache_size_bytes: args.cache_size_bytes,
@@ -282,7 +293,8 @@ impl ScPulseUi {
             artist_profile: None,
             artist_loading: false,
             artist_loading_name: None,
-            artist_avatar: None,
+            artist_avatar_cache: HashMap::new(),
+            artist_avatar_requested: HashSet::new(),
             artist_show_all_popular: false,
             waveform_cache: HashMap::new(),
             waveform_requested: HashSet::new(),
@@ -437,6 +449,9 @@ impl ScPulseUi {
         let page_size = views::PAGE_SIZE;
         match self.active_tab {
             ActiveTab::Home => {
+                if let Some(first_wave) = self.wave_tracks.first().cloned() {
+                    push_unique(first_wave);
+                }
                 for t in self.home_featured_tracks() {
                     push_unique(t);
                 }
@@ -519,6 +534,12 @@ impl ScPulseUi {
                     }
                 }
             }
+            ActiveTab::Artists => {
+                let avatar_task = self.prefetch_artist_avatars();
+                let max_count = visible.len().min(64);
+                let tracks_task = self.prefetch_tracks(&visible, max_count);
+                return Task::batch([avatar_task, tracks_task]);
+            }
             _ => {}
         }
         // Also prefetch first 8 upcoming queue items for the right panel
@@ -545,26 +566,18 @@ impl ScPulseUi {
     }
 
     pub(crate) fn artist_avatar_for(&self, artist_id: u64) -> Option<&image::Handle> {
-        if let Some((aid, ref handle)) = self.artist_avatar {
-            if aid == artist_id {
-                return Some(handle);
-            }
-        }
-        None
+        self.artist_avatar_cache.get(&artist_id)
     }
 
-    pub(crate) fn fetch_artist_avatar(&self, profile: &ArtistProfile) -> Task<Message> {
-        if self
-            .artist_avatar
-            .as_ref()
-            .is_some_and(|(id, _)| *id == profile.id)
-        {
+    pub(crate) fn fetch_artist_avatar(&mut self, profile: &ArtistProfile) -> Task<Message> {
+        if self.artist_avatar_cache.contains_key(&profile.id) {
             return Task::none();
         }
         let Some(url) = profile.avatar_hd() else {
             return Task::none();
         };
         let artist_id = profile.id;
+        self.artist_avatar_requested.insert(artist_id);
         let cache_key = artist_id.wrapping_add(900_000_000_000);
         let client = self.media_http.clone();
         Task::perform(
@@ -575,6 +588,36 @@ impl ScPulseUi {
             },
             move |res| Message::ArtistAvatarLoaded(artist_id, res),
         )
+    }
+
+    pub(crate) fn prefetch_artist_avatars(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for artist in self.favorite_artists.iter().take(48) {
+            if self.artist_avatar_cache.contains_key(&artist.id) {
+                continue;
+            }
+            if !self.artist_avatar_requested.insert(artist.id) {
+                continue;
+            }
+            if let Some(url) = artist.avatar_medium() {
+                let artist_id = artist.id;
+                let cache_key = artist_id.wrapping_add(900_000_000_000);
+                let client = self.media_http.clone();
+                tasks.push(Task::perform(
+                    async move {
+                        media::fetch_artwork_bytes(client, cache_key, url)
+                            .await
+                            .map(image::Handle::from_bytes)
+                    },
+                    move |res| Message::ArtistAvatarLoaded(artist_id, res),
+                ));
+            }
+        }
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
     }
 
     pub(crate) fn fetch_hd_artwork_for_track(&self, track: &Track) -> Task<Message> {
@@ -792,6 +835,7 @@ mod tests {
             ],
             playlists: Vec::new(),
             history_tracks: Vec::new(),
+            favorite_artists: Vec::new(),
             output_devices: Vec::new(),
             cache_size_bytes: 0,
             cmd_tx,

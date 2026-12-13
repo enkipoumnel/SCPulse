@@ -49,6 +49,13 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
             Message::SelectTab(ActiveTab::Likes),
         ),
         nav_item(
+            IconKind::HeartFilled,
+            "Артисты".to_string(),
+            (!app.favorite_artists.is_empty()).then_some(app.favorite_artists.len()),
+            app.active_tab == ActiveTab::Artists || app.active_tab == ActiveTab::Artist,
+            Message::SelectTab(ActiveTab::Artists),
+        ),
+        nav_item(
             IconKind::Playlists,
             "Плейлисты".to_string(),
             (!app.playlists.is_empty()).then_some(app.playlists.len()),
