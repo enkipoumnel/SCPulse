@@ -91,6 +91,9 @@ impl CoreController {
                             .await
                         {
                             Ok(()) => {
+                                self.local_only_likes.retain(|t| t.id != track_id);
+                                self.local_removed_like_ids.remove(&track_id);
+                                self.persist_local_like_overrides();
                                 let _ = self.event_tx.send(CoreEvent::Notice(
                                     "Лайк синхронизирован с аккаунтом SoundCloud.".into(),
                                 ));
@@ -167,16 +170,45 @@ impl CoreController {
                 let mut sync_ok = true;
                 if let Some(likes_res) = likes {
                     match likes_res {
-                        Ok(likes) => {
-                            self.liked_ids = likes.iter().map(|t| t.id).collect();
-                            self.liked_tracks = likes;
+                        Ok(remote_likes) => {
+                            let remote_ids: HashSet<u64> =
+                                remote_likes.iter().map(|t| t.id).collect();
+
+                            // Prune local overrides that SoundCloud already reflects
+                            self.local_only_likes.retain(|t| !remote_ids.contains(&t.id));
+                            self.local_removed_like_ids
+                                .retain(|id| remote_ids.contains(id));
+                            self.persist_local_like_overrides();
+
+                            // Merge: keep local-only likes at the top, followed by SoundCloud likes
+                            // (excluding tracks explicitly unliked locally).
+                            let mut merged: Vec<Track> =
+                                Vec::with_capacity(self.local_only_likes.len() + remote_likes.len());
+                            let mut seen = HashSet::new();
+                            for t in &self.local_only_likes {
+                                if seen.insert(t.id) {
+                                    let mut copy = t.clone();
+                                    copy.liked = true;
+                                    merged.push(copy);
+                                }
+                            }
+                            for t in remote_likes {
+                                if !self.local_removed_like_ids.contains(&t.id) && seen.insert(t.id)
+                                {
+                                    merged.push(t);
+                                }
+                            }
+
+                            self.liked_ids = merged.iter().map(|t| t.id).collect();
+                            self.liked_tracks = merged;
                             let _ = self.db.save_liked_tracks(&self.liked_tracks);
                             let _ = self
                                 .event_tx
                                 .send(CoreEvent::LikesUpdated(self.liked_tracks.clone()));
                             info!(
-                                "Cached {} SoundCloud liked tracks locally",
-                                self.liked_tracks.len()
+                                "Cached {} liked tracks locally ({} local-only preserved)",
+                                self.liked_tracks.len(),
+                                self.local_only_likes.len()
                             );
                         }
                         Err(err) => {

@@ -205,6 +205,7 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
             } else {
                 format!("{} любимых треков", app.liked_tracks.len())
             },
+            app.liked_tracks.first(),
         ),
         (
             1u8,
@@ -214,6 +215,9 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
             } else {
                 format!("{} в ленте", app.stream_feed.len())
             },
+            app.stream_feed
+                .first()
+                .or_else(|| app.wave_tracks.first()),
         ),
         (
             2u8,
@@ -223,6 +227,7 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
             } else {
                 format!("{} прослушано", app.history_tracks.len())
             },
+            app.history_tracks.first(),
         ),
         (
             3u8,
@@ -232,11 +237,12 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
             } else {
                 format!("{} плейлистов", app.playlists.len())
             },
+            app.playlists.first().and_then(|p| p.tracks.first()),
         ),
     ];
 
     let mut card_els: Vec<Element<'_, Message>> = Vec::with_capacity(4);
-    for (idx, title, subtitle) in cards {
+    for (idx, title, subtitle, sample_track) in cards {
         let play_badge = container(widgets::icon(IconKind::Play, 11.0, theme::TEXT_PRIMARY))
             .width(Length::Fixed(30.0))
             .height(Length::Fixed(30.0))
@@ -252,7 +258,16 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
                 ..Default::default()
             });
 
+        let card_thumb = widgets::track_cover(
+            sample_track.map(|t| t.id).unwrap_or((idx as u64 + 1) * 17),
+            sample_track.and_then(|t| app.artwork_cache.get(&t.id)),
+            Length::Fixed(46.0),
+            Length::Fixed(46.0),
+            10.0,
+        );
+
         let fg = column![
+            row![card_thumb, horizontal_space()].align_y(Alignment::Center),
             vertical_space(),
             row![
                 column![
@@ -266,6 +281,7 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
             .spacing(8)
             .align_y(Alignment::End),
         ]
+        .spacing(8)
         .padding(12)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -274,7 +290,7 @@ pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
             button(fg)
                 .on_press(Message::PlayMixCard(idx))
                 .width(Length::FillPortion(1))
-                .height(Length::Fixed(100.0))
+                .height(Length::Fixed(130.0))
                 .padding(0)
                 .style(theme::mix_card_button(idx))
                 .into(),

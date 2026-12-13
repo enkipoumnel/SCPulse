@@ -13,6 +13,7 @@ const PLAYLISTS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("playl
 const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("play_history");
 const FAVORITE_ARTISTS_TABLE: TableDefinition<u32, &[u8]> =
     TableDefinition::new("favorite_artists");
+const LOCAL_LIKES_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("local_only_likes");
 
 pub const MAX_HISTORY_ENTRIES: usize = 200;
 
@@ -45,6 +46,7 @@ impl LocalDb {
             let _ = write_txn.open_table(PLAYLISTS_TABLE)?;
             let _ = write_txn.open_table(HISTORY_TABLE)?;
             let _ = write_txn.open_table(FAVORITE_ARTISTS_TABLE)?;
+            let _ = write_txn.open_table(LOCAL_LIKES_TABLE)?;
         }
         write_txn.commit()?;
 
@@ -272,6 +274,65 @@ impl LocalDb {
             }
         }
         artists
+    }
+
+    pub fn save_local_only_likes(&self, tracks: &[Track]) -> Result<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(LOCAL_LIKES_TABLE)?;
+            let keys: Vec<u32> = table.iter()?.flatten().map(|(k, _)| k.value()).collect();
+            for k in keys {
+                let _ = table.remove(k)?;
+            }
+            for (idx, track) in tracks.iter().enumerate() {
+                let bytes = serde_json::to_vec(track)?;
+                table.insert(idx as u32, bytes.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_local_only_likes(&self) -> Vec<Track> {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return Vec::new();
+        };
+        let Ok(table) = read_txn.open_table(LOCAL_LIKES_TABLE) else {
+            return Vec::new();
+        };
+        let mut tracks = Vec::new();
+        if let Ok(iter) = table.iter() {
+            for item in iter.flatten() {
+                if let Ok(t) = serde_json::from_slice::<Track>(item.1.value()) {
+                    tracks.push(t);
+                }
+            }
+        }
+        tracks
+    }
+
+    pub fn save_local_removed_like_ids(&self, ids: &[u64]) -> Result<()> {
+        let bytes = serde_json::to_vec(ids)?;
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(CONFIG_TABLE)?;
+            table.insert("local_removed_like_ids", bytes.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn load_local_removed_like_ids(&self) -> Vec<u64> {
+        let Ok(read_txn) = self.db.begin_read() else {
+            return Vec::new();
+        };
+        let Ok(table) = read_txn.open_table(CONFIG_TABLE) else {
+            return Vec::new();
+        };
+        let Ok(Some(guard)) = table.get("local_removed_like_ids") else {
+            return Vec::new();
+        };
+        serde_json::from_slice(guard.value()).unwrap_or_default()
     }
 }
 

@@ -452,6 +452,19 @@ impl ScPulseUi {
                 if let Some(first_wave) = self.wave_tracks.first().cloned() {
                     push_unique(first_wave);
                 }
+                if let Some(first_like) = self.liked_tracks.first().cloned() {
+                    push_unique(first_like);
+                }
+                if let Some(first_stream) = self.stream_feed.first().cloned() {
+                    push_unique(first_stream);
+                }
+                if let Some(first_hist) = self.history_tracks.first().cloned() {
+                    push_unique(first_hist);
+                }
+                if let Some(first_pl_track) = self.playlists.first().and_then(|p| p.tracks.first())
+                {
+                    push_unique(first_pl_track.clone());
+                }
                 for t in self.home_featured_tracks() {
                     push_unique(t);
                 }

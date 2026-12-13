@@ -96,6 +96,8 @@ pub struct CoreController {
     profile: Option<UserProfile>,
     liked_ids: HashSet<u64>,
     liked_tracks: Vec<Track>,
+    local_only_likes: Vec<Track>,
+    local_removed_like_ids: HashSet<u64>,
     playlists: Vec<Playlist>,
     favorite_artists: Vec<FavoriteArtist>,
     wave_tracks: Vec<Track>,
@@ -168,6 +170,9 @@ impl CoreController {
             .as_nanos() as u64;
 
         let favorite_artists = db.load_favorite_artists();
+        let local_only_likes = db.load_local_only_likes();
+        let local_removed_like_ids: HashSet<u64> =
+            db.load_local_removed_like_ids().into_iter().collect();
 
         let controller = Self {
             db,
@@ -178,6 +183,8 @@ impl CoreController {
             profile,
             liked_ids,
             liked_tracks,
+            local_only_likes,
+            local_removed_like_ids,
             playlists,
             favorite_artists,
             wave_tracks: Vec::new(),

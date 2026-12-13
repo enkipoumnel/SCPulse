@@ -30,9 +30,13 @@ impl CoreController {
 
         match remote_res {
             Ok(()) => {
+                self.local_only_likes.retain(|t| t.id != track_id);
+                self.local_removed_like_ids.remove(&track_id);
+                self.persist_local_like_overrides();
                 self.apply_local_like_state(track_clone, target_liked);
             }
             Err(scpulse_sc::ScError::CaptchaBlocked(captcha_url)) => {
+                self.record_local_like_override(&track_clone, target_liked);
                 self.apply_local_like_state(track_clone, target_liked);
                 let _ = self.event_tx.send(CoreEvent::CaptchaRequired {
                     url: captcha_url,
@@ -43,6 +47,7 @@ impl CoreController {
             Err(err) => {
                 if !target_liked {
                     // Never trap a local like in an unremovable state if remote delete fails
+                    self.record_local_like_override(&track_clone, false);
                     self.apply_local_like_state(track_clone, false);
                 }
                 let _ = self.event_tx.send(CoreEvent::Error(
@@ -54,6 +59,26 @@ impl CoreController {
                 ));
             }
         }
+    }
+
+    pub(super) fn record_local_like_override(&mut self, track: &Track, target_liked: bool) {
+        if target_liked {
+            self.local_removed_like_ids.remove(&track.id);
+            self.local_only_likes.retain(|t| t.id != track.id);
+            let mut copy = track.clone();
+            copy.liked = true;
+            self.local_only_likes.insert(0, copy);
+        } else {
+            self.local_only_likes.retain(|t| t.id != track.id);
+            self.local_removed_like_ids.insert(track.id);
+        }
+        self.persist_local_like_overrides();
+    }
+
+    pub(super) fn persist_local_like_overrides(&self) {
+        let _ = self.db.save_local_only_likes(&self.local_only_likes);
+        let removed: Vec<u64> = self.local_removed_like_ids.iter().copied().collect();
+        let _ = self.db.save_local_removed_like_ids(&removed);
     }
 
     pub(super) fn apply_local_like_state(&mut self, track_clone: Track, target_liked: bool) {
