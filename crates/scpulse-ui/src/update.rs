@@ -79,7 +79,18 @@ impl ScPulseUi {
                     if self.pos_frac_ms >= 1.0 {
                         let whole = self.pos_frac_ms as u64;
                         self.pos_frac_ms -= whole as f32;
-                        self.display_position_ms = self.display_position_ms.saturating_add(whole);
+                        let max_pos = self.last_synced_pos_ms.saturating_add(600);
+                        let duration_cap = self
+                            .snapshot
+                            .current_track
+                            .as_ref()
+                            .map(|t| t.duration_ms)
+                            .unwrap_or(u64::MAX);
+                        self.display_position_ms = self
+                            .display_position_ms
+                            .saturating_add(whole)
+                            .min(max_pos)
+                            .min(duration_cap);
                     }
                 }
 
@@ -526,6 +537,8 @@ impl ScPulseUi {
             Message::SeekCommit => {
                 if let Some(target_ms) = self.seek_preview_ms.take() {
                     self.display_position_ms = target_ms;
+                    self.last_synced_pos_ms = target_ms;
+                    self.pos_frac_ms = 0.0;
                     let _ = self.cmd_tx.send(PlayerCommand::Seek(target_ms));
                 }
                 Task::none()
@@ -533,6 +546,8 @@ impl ScPulseUi {
             Message::SeekToMs(target_ms) => {
                 self.seek_preview_ms = None;
                 self.display_position_ms = target_ms;
+                self.last_synced_pos_ms = target_ms;
+                self.pos_frac_ms = 0.0;
                 let _ = self.cmd_tx.send(PlayerCommand::Seek(target_ms));
                 Task::none()
             }
@@ -671,12 +686,27 @@ impl ScPulseUi {
         match ev {
             CoreEvent::StateChanged(snap) => {
                 let snap = *snap;
+                self.last_synced_pos_ms = snap.position_ms;
                 self.display_position_ms = snap.position_ms;
+                self.pos_frac_ms = 0.0;
                 self.snapshot = snap;
                 Task::none()
             }
+            CoreEvent::PositionSync(real_ms) => {
+                self.last_synced_pos_ms = real_ms;
+                if self.seek_preview_ms.is_none() {
+                    let drift = (real_ms as i64 - self.display_position_ms as i64).abs();
+                    if drift > 350 || self.display_position_ms > real_ms.saturating_add(250) {
+                        self.display_position_ms = real_ms;
+                        self.pos_frac_ms = 0.0;
+                    }
+                }
+                Task::none()
+            }
             CoreEvent::TrackStarted(track) => {
+                self.last_synced_pos_ms = 0;
                 self.display_position_ms = 0;
+                self.pos_frac_ms = 0.0;
                 self.lyrics_focus_idx = 0.0;
                 self.lyrics_scroll_y = 0.0;
                 // Update in-memory history immediately without blocking on redb disk I/O

@@ -10,7 +10,7 @@ use scpulse_sc::{
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, Notify};
 use tracing::{info, warn};
 
@@ -195,6 +195,9 @@ impl CoreController {
             .map(|a| a.telemetry().track_finished_notify.clone())
             .unwrap_or_else(|| Arc::new(Notify::new()));
 
+        let mut pos_sync_tick = tokio::time::interval(Duration::from_millis(500));
+        pos_sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
         loop {
             tokio::select! {
                 Some(cmd) = self.cmd_rx.recv() => {
@@ -207,6 +210,12 @@ impl CoreController {
                 }
                 _ = finished_notify.notified() => {
                     self.on_track_finished().await;
+                }
+                _ = pos_sync_tick.tick(), if self.status == PlaybackStatus::Playing => {
+                    if let Some(audio) = &self.audio {
+                        let real_ms = audio.telemetry().position_ms.load(Ordering::Relaxed);
+                        let _ = self.event_tx.send(CoreEvent::PositionSync(real_ms));
+                    }
                 }
             }
         }

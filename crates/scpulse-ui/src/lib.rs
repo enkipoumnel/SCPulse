@@ -211,6 +211,7 @@ pub struct ScPulseUi {
 
     pub(crate) snapshot: PlayerSnapshot,
     pub(crate) display_position_ms: u64,
+    pub(crate) last_synced_pos_ms: u64,
     pub(crate) pos_frac_ms: f32,
     pub(crate) seek_preview_ms: Option<u64>,
 
@@ -279,6 +280,7 @@ impl ScPulseUi {
                 ..Default::default()
             },
             display_position_ms: 0,
+            last_synced_pos_ms: 0,
             pos_frac_ms: 0.0,
             seek_preview_ms: None,
             last_frame: None,

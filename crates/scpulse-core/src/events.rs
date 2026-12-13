@@ -88,6 +88,7 @@ pub enum PlayerCommand {
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     StateChanged(Box<PlayerSnapshot>),
+    PositionSync(u64),
     TrackStarted(Box<Track>),
     AccountSynced(UserProfile),
     LikesUpdated(Vec<Track>),
