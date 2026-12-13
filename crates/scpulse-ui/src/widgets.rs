@@ -199,13 +199,16 @@ pub fn track_cover<'a, M: 'a>(
         let img = image(handle.clone())
             .width(width)
             .height(height)
-            .content_fit(ContentFit::Cover);
-        // Never use `.clip(true)` inside `scrollable` (in iced_wgpu 0.13 it resets the scissor rect
-        // and lets images bleed over sibling bars like the bottom player bar!).
+            .content_fit(ContentFit::Contain);
+        // Always use `ContentFit::Contain` so `adjusted_fit <= bounds` and iced_widget 0.13 never
+        // invokes `renderer.with_layer(bounds)` inside `scrollable` (which breaks clipping in iced_wgpu).
         return container(img)
             .width(width)
             .height(height)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
             .style(move |_| container::Style {
+                background: Some(Background::Color(theme::BG_SURFACE_ELEVATED)),
                 border: Border {
                     color: if is_large {
                         theme::BORDER_CARD
