@@ -9,8 +9,8 @@ use iced::widget::{image, scrollable, text_input};
 use iced::{window, Element, Size, Subscription, Task, Theme};
 use scpulse_core::lyrics::LyricsState;
 use scpulse_core::{
-    AppConfig, CoreEvent, OsdCorner, PlaybackStatus, PlayerCommand, PlayerSnapshot, Playlist,
-    RepeatMode, Track, UiWindowCommand,
+    AppConfig, ArtistProfile, CoreEvent, OsdCorner, PlaybackStatus, PlayerCommand, PlayerSnapshot,
+    Playlist, RepeatMode, Track, UiWindowCommand,
 };
 use scpulse_sc::media::{self, MediaHttpClient};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,7 @@ pub enum ActiveTab {
     Search,
     Queue,
     Lyrics,
+    Artist,
     Settings,
 }
 
@@ -63,6 +64,7 @@ pub enum Message {
     // Async Media Hydration
     ArtworkLoaded(u64, Option<image::Handle>),
     HdArtworkLoaded(u64, Option<image::Handle>),
+    ArtistAvatarLoaded(u64, Option<image::Handle>),
     WaveformLoaded(u64, Option<Vec<f32>>),
     LyricsLoaded(u64, LyricsState),
 
@@ -90,6 +92,19 @@ pub enum Message {
     PlayFeedTrack(usize),
     PlayReleaseTrack(usize),
     PlayQueueAt(usize),
+
+    // Artist Profile
+    OpenArtist {
+        artist_id: Option<u64>,
+        artist_name: String,
+        track_permalink_url: Option<String>,
+    },
+    ArtistBack,
+    ToggleArtistShowAllPopular,
+    PlayArtistPopular(usize),
+    ShuffleArtistTracks,
+    PlayArtistLatest(usize),
+    OpenExternalUrl(String),
 
     // Playback Controls
     PlayActiveListFrom(usize),
@@ -170,6 +185,7 @@ pub struct ScPulseUi {
     pub(crate) window_width: f32,
     pub(crate) anim_phase: f32,
     pub(crate) active_tab: ActiveTab,
+    pub(crate) previous_tab: ActiveTab,
     pub(crate) list_page: usize,
     pub(crate) hero_index: usize,
     pub(crate) show_right_panel: bool,
@@ -189,6 +205,11 @@ pub struct ScPulseUi {
     pub(crate) artwork_cache: HashMap<u64, image::Handle>,
     artwork_requested: HashSet<u64>,
     pub(crate) current_hd_artwork: Option<(u64, image::Handle)>,
+    pub(crate) artist_profile: Option<ArtistProfile>,
+    pub(crate) artist_loading: bool,
+    pub(crate) artist_loading_name: Option<String>,
+    pub(crate) artist_avatar: Option<(u64, image::Handle)>,
+    pub(crate) artist_show_all_popular: bool,
     pub(crate) waveform_cache: HashMap<u64, Vec<f32>>,
     waveform_requested: HashSet<u64>,
     pub(crate) lyrics_track_id: Option<u64>,
@@ -240,6 +261,7 @@ impl ScPulseUi {
             window_width: 1280.0,
             anim_phase: 0.0,
             active_tab: ActiveTab::Home,
+            previous_tab: ActiveTab::Home,
             list_page: 0,
             hero_index: 0,
             show_right_panel: true,
@@ -257,6 +279,11 @@ impl ScPulseUi {
             artwork_cache: HashMap::new(),
             artwork_requested: HashSet::new(),
             current_hd_artwork: None,
+            artist_profile: None,
+            artist_loading: false,
+            artist_loading_name: None,
+            artist_avatar: None,
+            artist_show_all_popular: false,
             waveform_cache: HashMap::new(),
             waveform_requested: HashSet::new(),
             lyrics_track_id: None,
@@ -428,6 +455,12 @@ impl ScPulseUi {
                     visible.extend(pl.tracks.iter().skip(start).take(16).cloned());
                 }
             }
+            ActiveTab::Artist => {
+                if let Some(profile) = &self.artist_profile {
+                    visible.extend(profile.popular_tracks.iter().take(15).cloned());
+                    visible.extend(profile.latest_tracks.iter().take(15).cloned());
+                }
+            }
             _ => {}
         }
         // Also prefetch first 6 upcoming queue items for the right panel
@@ -448,6 +481,39 @@ impl ScPulseUi {
             }
         }
         self.artwork_cache.get(&track_id)
+    }
+
+    pub(crate) fn artist_avatar_for(&self, artist_id: u64) -> Option<&image::Handle> {
+        if let Some((aid, ref handle)) = self.artist_avatar {
+            if aid == artist_id {
+                return Some(handle);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn fetch_artist_avatar(&self, profile: &ArtistProfile) -> Task<Message> {
+        if self
+            .artist_avatar
+            .as_ref()
+            .is_some_and(|(id, _)| *id == profile.id)
+        {
+            return Task::none();
+        }
+        let Some(url) = profile.avatar_hd() else {
+            return Task::none();
+        };
+        let artist_id = profile.id;
+        let cache_key = artist_id.wrapping_add(900_000_000_000);
+        let client = self.media_http.clone();
+        Task::perform(
+            async move {
+                media::fetch_hd_artwork_bytes(client, cache_key, url)
+                    .await
+                    .map(image::Handle::from_bytes)
+            },
+            move |res| Message::ArtistAvatarLoaded(artist_id, res),
+        )
     }
 
     pub(crate) fn fetch_hd_artwork_for_track(&self, track: &Track) -> Task<Message> {
@@ -626,7 +692,9 @@ mod tests {
             id,
             title: title.to_string(),
             artist: artist.to_string(),
+            artist_id: None,
             duration_ms: 180_000,
+            playback_count: None,
             artwork_url: None,
             waveform_url: None,
             permalink_url: format!("https://soundcloud.com/test/{id}"),

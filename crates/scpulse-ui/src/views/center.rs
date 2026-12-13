@@ -1,5 +1,5 @@
 use super::{
-    build_home_view, build_lyrics_body, build_playlists_view, build_queue_list,
+    build_artist_view, build_home_view, build_lyrics_body, build_playlists_view, build_queue_list,
     build_settings_view, build_track_list_view, tip, truncate_str,
 };
 use crate::theme;
@@ -158,6 +158,7 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into(),
+        ActiveTab::Artist => build_artist_view(app),
         ActiveTab::Settings => build_settings_view(app),
     };
 

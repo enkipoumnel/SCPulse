@@ -1,9 +1,9 @@
 use crate::api_types::{
-    LikePlaylistItem, LikeTrackItem, PaginatedResponse, RawPlaylist, RawTrack, RawUser,
-    StreamFeedItem, StreamUrlResponse,
+    LikePlaylistItem, LikeTrackItem, PaginatedResponse, RawArtistUser, RawPlaylist, RawTrack,
+    RawUser, StreamFeedItem, StreamUrlResponse,
 };
 use reqwest::{header, StatusCode};
-use scpulse_core::{Playlist, StreamProtocol, Track, Transcoding, UserProfile};
+use scpulse_core::{ArtistProfile, Playlist, StreamProtocol, Track, Transcoding, UserProfile};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -420,6 +420,122 @@ impl SoundCloudClient {
             .collect())
     }
 
+    /// Fetches an artist's SoundCloud profile along with their popular and latest tracks.
+    /// Resolves by `artist_id`, falling back to extracting the user URL from `track_permalink_url`
+    /// or searching by `artist_name` so even legacy cached tracks work seamlessly.
+    pub async fn get_artist_profile(
+        &self,
+        artist_id: Option<u64>,
+        artist_name: &str,
+        track_permalink_url: Option<&str>,
+    ) -> Result<ArtistProfile, ScError> {
+        let user: RawArtistUser = if let Some(uid) = artist_id {
+            let url = format!("{SC_API_V2}/users/{uid}");
+            self.api_get_json(&url).await?
+        } else if let Some(profile_url) =
+            track_permalink_url.and_then(extract_artist_profile_url_from_track)
+        {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(profile_url.as_bytes()).collect();
+            let resolve_url = format!("{SC_API_V2}/resolve?url={encoded}");
+            match self.api_get_json::<RawArtistUser>(&resolve_url).await {
+                Ok(u) if u.id > 0 => u,
+                _ => self.search_artist_user_by_name(artist_name).await?,
+            }
+        } else {
+            self.search_artist_user_by_name(artist_name).await?
+        };
+
+        let uid = user.id;
+        let top_url = format!("{SC_API_V2}/users/{uid}/toptracks?limit=25&linked_partitioning=1");
+        let latest_url = format!("{SC_API_V2}/users/{uid}/tracks?limit=40&linked_partitioning=1");
+
+        let (top_res, latest_res) = tokio::join!(
+            self.api_get_json::<PaginatedResponse<RawTrack>>(&top_url),
+            self.api_get_json::<PaginatedResponse<RawTrack>>(&latest_url),
+        );
+
+        let mut popular_tracks: Vec<Track> = top_res
+            .map(|p| {
+                p.collection
+                    .into_iter()
+                    .filter(|t| !t.is_stub())
+                    .map(|t| t.into_track(false))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let latest_tracks: Vec<Track> = latest_res
+            .map(|p| {
+                p.collection
+                    .into_iter()
+                    .filter(|t| !t.is_stub())
+                    .map(|t| t.into_track(false))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if popular_tracks.is_empty() && !latest_tracks.is_empty() {
+            let mut sorted = latest_tracks.clone();
+            sorted.sort_by(|a, b| {
+                b.playback_count
+                    .unwrap_or(0)
+                    .cmp(&a.playback_count.unwrap_or(0))
+            });
+            sorted.truncate(25);
+            popular_tracks = sorted;
+        }
+
+        let verified = user.verified || user.badges.as_ref().is_some_and(|b| b.verified);
+        let permalink_url = if !user.permalink_url.is_empty() {
+            user.permalink_url
+        } else if !user.permalink.is_empty() {
+            format!("{SC_BASE_WEB}/{}", user.permalink)
+        } else {
+            SC_BASE_WEB.to_string()
+        };
+
+        Ok(ArtistProfile {
+            id: user.id,
+            username: if user.username.is_empty() {
+                artist_name.to_string()
+            } else {
+                user.username
+            },
+            permalink: user.permalink,
+            permalink_url,
+            avatar_url: user.avatar_url,
+            followers_count: user.followers_count,
+            track_count: user.track_count,
+            verified,
+            city: user.city.filter(|s| !s.trim().is_empty()),
+            description: user.description.filter(|s| !s.trim().is_empty()),
+            popular_tracks,
+            latest_tracks,
+        })
+    }
+
+    async fn search_artist_user_by_name(&self, artist_name: &str) -> Result<RawArtistUser, ScError> {
+        let encoded: String =
+            url::form_urlencoded::byte_serialize(artist_name.trim().as_bytes()).collect();
+        let url = format!("{SC_API_V2}/search/users?q={encoded}&limit=5&linked_partitioning=1");
+        let page: PaginatedResponse<RawArtistUser> = self.api_get_json(&url).await?;
+        let lower = artist_name.trim().to_lowercase();
+        let mut iter = page.collection.into_iter();
+        let first = iter
+            .next()
+            .ok_or_else(|| ScError::InvalidResource(format!("Artist '{artist_name}' not found")))?;
+        if first.username.trim().to_lowercase() == lower {
+            return Ok(first);
+        }
+        for candidate in iter {
+            if candidate.username.trim().to_lowercase() == lower {
+                return Ok(candidate);
+            }
+        }
+        Ok(first)
+    }
+
     /// Resolves a direct `https://soundcloud.com/...` track or playlist link (`GET /resolve`).
     pub async fn resolve_url(&self, sc_url: &str) -> Result<ResolvedResource, ScError> {
         let encoded: String =
@@ -710,6 +826,18 @@ fn is_soundcloud_api_url(raw: &str) -> bool {
 
 fn should_try_oauth_first(quality: &str, has_oauth_token: bool) -> bool {
     quality == "hq" && has_oauth_token
+}
+
+fn extract_artist_profile_url_from_track(track_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(track_url).ok()?;
+    let host = parsed.host_str()?;
+    if !host.ends_with("soundcloud.com") {
+        return None;
+    }
+    let artist_slug = parsed
+        .path_segments()?
+        .find(|seg| !seg.is_empty())?;
+    Some(format!("https://soundcloud.com/{artist_slug}"))
 }
 
 #[cfg(test)]

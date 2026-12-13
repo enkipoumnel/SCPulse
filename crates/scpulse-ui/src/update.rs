@@ -203,6 +203,18 @@ impl ScPulseUi {
                 }
                 Task::none()
             }
+            Message::ArtistAvatarLoaded(artist_id, maybe_handle) => {
+                if let Some(handle) = maybe_handle {
+                    if self
+                        .artist_profile
+                        .as_ref()
+                        .is_some_and(|p| p.id == artist_id)
+                    {
+                        self.artist_avatar = Some((artist_id, handle));
+                    }
+                }
+                Task::none()
+            }
             Message::WaveformLoaded(id, maybe_samples) => {
                 if let Some(samples) = maybe_samples {
                     if self.waveform_cache.len() >= MAX_WAVEFORM_CACHE {
@@ -459,6 +471,108 @@ impl ScPulseUi {
                 if !self.active_queue.is_empty() && idx < self.active_queue.len() {
                     let tracks = self.active_queue.clone();
                     self.start_queue(tracks, idx);
+                }
+                Task::none()
+            }
+            Message::OpenArtist {
+                artist_id,
+                artist_name,
+                track_permalink_url,
+            } => {
+                if self.active_tab != ActiveTab::Artist {
+                    self.previous_tab = self.active_tab;
+                }
+                self.fullscreen_player = false;
+                self.active_tab = ActiveTab::Artist;
+                self.artist_show_all_popular = false;
+                self.scroll_current_y = 0.0;
+                self.scroll_target_y = 0.0;
+                self.is_smooth_scrolling = false;
+
+                let already_loaded = self.artist_profile.as_ref().is_some_and(|p| {
+                    artist_id.is_some_and(|id| p.id == id)
+                        || p.username.eq_ignore_ascii_case(&artist_name)
+                });
+                let reset_scroll = scrollable::scroll_to(
+                    main_scroll_id(),
+                    scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                if already_loaded {
+                    self.artist_loading = false;
+                    return Task::batch([reset_scroll, self.prefetch_visible_media()]);
+                }
+
+                self.artist_loading = true;
+                self.artist_loading_name = Some(artist_name.clone());
+                let _ = self.cmd_tx.send(PlayerCommand::OpenArtist {
+                    artist_id,
+                    artist_name,
+                    track_permalink_url,
+                });
+                reset_scroll
+            }
+            Message::ArtistBack => {
+                self.active_tab = if self.previous_tab == ActiveTab::Artist {
+                    ActiveTab::Home
+                } else {
+                    self.previous_tab
+                };
+                self.scroll_current_y = 0.0;
+                self.scroll_target_y = 0.0;
+                self.is_smooth_scrolling = false;
+                Task::batch([
+                    scrollable::scroll_to(
+                        main_scroll_id(),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    ),
+                    self.prefetch_visible_media(),
+                ])
+            }
+            Message::ToggleArtistShowAllPopular => {
+                self.artist_show_all_popular = !self.artist_show_all_popular;
+                self.prefetch_visible_media()
+            }
+            Message::PlayArtistPopular(idx) => {
+                if let Some(profile) = &self.artist_profile {
+                    let tracks = if !profile.popular_tracks.is_empty() {
+                        profile.popular_tracks.clone()
+                    } else {
+                        profile.latest_tracks.clone()
+                    };
+                    if !tracks.is_empty() {
+                        let start = idx.min(tracks.len().saturating_sub(1));
+                        self.start_queue(tracks, start);
+                    }
+                }
+                Task::none()
+            }
+            Message::ShuffleArtistTracks => {
+                if let Some(profile) = &self.artist_profile {
+                    let tracks = if !profile.popular_tracks.is_empty() {
+                        profile.popular_tracks.clone()
+                    } else {
+                        profile.latest_tracks.clone()
+                    };
+                    if !tracks.is_empty() {
+                        let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(true));
+                        self.start_queue(tracks, 0);
+                    }
+                }
+                Task::none()
+            }
+            Message::PlayArtistLatest(idx) => {
+                if let Some(profile) = &self.artist_profile {
+                    let tracks = profile.latest_tracks.clone();
+                    if !tracks.is_empty() {
+                        let start = idx.min(tracks.len().saturating_sub(1));
+                        self.start_queue(tracks, start);
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenExternalUrl(url) => {
+                if url.starts_with("https://") {
+                    let _ = self.cmd_tx.send(PlayerCommand::OpenExternalUrl(url));
                 }
                 Task::none()
             }
@@ -752,6 +866,15 @@ impl ScPulseUi {
                 self.status_banner = None;
                 self.prefetch_visible_media()
             }
+            CoreEvent::ArtistLoaded(profile) => {
+                let profile = *profile;
+                self.artist_loading = false;
+                self.artist_loading_name = None;
+                let avatar_task = self.fetch_artist_avatar(&profile);
+                self.artist_profile = Some(profile);
+                let media_task = self.prefetch_visible_media();
+                Task::batch([avatar_task, media_task])
+            }
             CoreEvent::LikeToggled {
                 track_id, liked, ..
             } => {
@@ -762,6 +885,17 @@ impl ScPulseUi {
                     &mut self.active_queue,
                 ] {
                     for t in list.iter_mut() {
+                        if t.id == track_id {
+                            t.liked = liked;
+                        }
+                    }
+                }
+                if let Some(profile) = &mut self.artist_profile {
+                    for t in profile
+                        .popular_tracks
+                        .iter_mut()
+                        .chain(profile.latest_tracks.iter_mut())
+                    {
                         if t.id == track_id {
                             t.liked = liked;
                         }
@@ -827,6 +961,7 @@ impl ScPulseUi {
             CoreEvent::Error(err) => {
                 self.is_searching = false;
                 self.is_syncing = false;
+                self.artist_loading = false;
                 self.banner_action = BannerAction::None;
                 self.status_banner = Some(err);
                 Task::none()

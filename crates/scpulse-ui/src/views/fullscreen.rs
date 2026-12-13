@@ -1,4 +1,4 @@
-use super::build_lyrics_body;
+use super::{build_lyrics_body, open_artist_msg};
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{Message, ScPulseUi};
@@ -185,12 +185,22 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .spacing(14)
     .align_y(Alignment::Center);
 
+    let fs_artist_el: Element<'_, Message> = if let Some(cur) = &app.snapshot.current_track {
+        button(text(artist).size(14))
+            .on_press(open_artist_msg(cur))
+            .padding(0)
+            .style(theme::artist_link_button)
+            .into()
+    } else {
+        text(artist).size(14).color(theme::TEXT_SECONDARY).into()
+    };
+
     let left_player = column![
         vertical_space(),
         cover,
         column![
             text(title).size(24).color(theme::TEXT_PRIMARY),
-            text(artist).size(14).color(theme::TEXT_SECONDARY),
+            fs_artist_el,
         ]
         .spacing(4)
         .align_x(Alignment::Center),

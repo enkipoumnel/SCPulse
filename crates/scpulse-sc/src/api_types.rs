@@ -53,7 +53,36 @@ pub struct RawMedia {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RawUserBadges {
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawArtistUser {
+    pub id: u64,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub permalink: String,
+    #[serde(default)]
+    pub permalink_url: String,
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub followers_count: u64,
+    #[serde(default)]
+    pub track_count: u32,
+    #[serde(default)]
+    pub verified: bool,
+    pub badges: Option<RawUserBadges>,
+    pub city: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct RawTrackUser {
+    #[serde(default)]
+    pub id: Option<u64>,
     #[serde(default)]
     pub username: String,
     pub avatar_url: Option<String>,
@@ -70,6 +99,8 @@ pub struct RawTrack {
     pub duration: u64,
     #[serde(default)]
     pub full_duration: Option<u64>,
+    #[serde(default)]
+    pub playback_count: Option<u64>,
     pub artwork_url: Option<String>,
     pub waveform_url: Option<String>,
     #[serde(default)]
@@ -86,6 +117,7 @@ impl RawTrack {
 
     pub fn into_track(self, liked: bool) -> Track {
         let user_avatar = self.user.as_ref().and_then(|u| u.avatar_url.clone());
+        let artist_id = self.user.as_ref().and_then(|u| u.id);
         let artist = self
             .user
             .map(|u| u.username)
@@ -123,7 +155,9 @@ impl RawTrack {
             id: self.id,
             title: self.title,
             artist,
+            artist_id,
             duration_ms: self.full_duration.unwrap_or(self.duration),
+            playback_count: self.playback_count,
             artwork_url: self.artwork_url.or(user_avatar),
             waveform_url: self.waveform_url,
             permalink_url: self.permalink_url,

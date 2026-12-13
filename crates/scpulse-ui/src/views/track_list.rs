@@ -1,4 +1,4 @@
-use super::{truncate_str, PAGE_SIZE};
+use super::{open_artist_msg, truncate_str, PAGE_SIZE};
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, ScPulseUi};
@@ -68,9 +68,13 @@ pub(super) fn build_waveform_track_row<'a>(
             } else {
                 theme::TEXT_PRIMARY
             }),
-        text(truncate_str(&track.artist, if is_narrow { 28 } else { 24 }))
-            .size(11)
-            .color(theme::TEXT_MUTED),
+        button(
+            text(truncate_str(&track.artist, if is_narrow { 28 } else { 24 }))
+                .size(11),
+        )
+        .on_press(open_artist_msg(track))
+        .padding(0)
+        .style(theme::artist_link_button),
     ]
     .spacing(2)
     .width(if is_narrow {

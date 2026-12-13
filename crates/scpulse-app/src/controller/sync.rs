@@ -230,6 +230,31 @@ impl CoreController {
                     }
                 }
             }
+            BgResult::ArtistLoaded { res, client_id } => {
+                self.persist_client_id_value(client_id);
+                match res {
+                    Ok(mut profile) => {
+                        for t in &mut profile.popular_tracks {
+                            if self.liked_ids.contains(&t.id) {
+                                t.liked = true;
+                            }
+                        }
+                        for t in &mut profile.latest_tracks {
+                            if self.liked_ids.contains(&t.id) {
+                                t.liked = true;
+                            }
+                        }
+                        let _ = self
+                            .event_tx
+                            .send(CoreEvent::ArtistLoaded(Box::new(profile)));
+                    }
+                    Err(err) => {
+                        let _ = self.event_tx.send(CoreEvent::Error(format!(
+                            "Не удалось открыть профиль артиста: {err}"
+                        )));
+                    }
+                }
+            }
             BgResult::RetrySkipTrack { generation } => {
                 if generation == self.playback_gen && self.queue_index + 1 < self.queue.len() {
                     self.queue_index += 1;

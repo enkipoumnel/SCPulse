@@ -1,4 +1,4 @@
-use super::{tip, truncate_str};
+use super::{open_artist_msg, tip, truncate_str};
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
@@ -131,12 +131,22 @@ pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
+    let artist_el: Element<'_, Message> = if let Some(cur) = &app.snapshot.current_track {
+        button(text(artist).size(12))
+            .on_press(open_artist_msg(cur))
+            .padding(0)
+            .style(theme::artist_link_button)
+            .into()
+    } else {
+        text(artist).size(12).color(theme::TEXT_MUTED).into()
+    };
+
     let card_fg = column![
         top_row,
         cover,
         column![
             text(title).size(15).color(theme::TEXT_PRIMARY),
-            text(artist).size(12).color(theme::TEXT_MUTED),
+            artist_el,
         ]
         .spacing(2)
         .align_x(Alignment::Center),

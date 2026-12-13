@@ -1,4 +1,4 @@
-use super::{tip, truncate_str};
+use super::{open_artist_msg, tip, truncate_str};
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
@@ -35,15 +35,27 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
     );
 
     let is_compact_bar = app.window_width < 920.0;
+    let bar_artist_text = truncate_str(&artist, if is_compact_bar { 16 } else { 26 });
+    let bar_artist_el: Element<'_, Message> = if let Some(cur) = &app.snapshot.current_track {
+        button(text(bar_artist_text).size(11))
+            .on_press(open_artist_msg(cur))
+            .padding(0)
+            .style(theme::artist_link_button)
+            .into()
+    } else {
+        text(bar_artist_text)
+            .size(11)
+            .color(theme::TEXT_MUTED)
+            .into()
+    };
+
     let left_info = row![
         cover,
         column![
             text(truncate_str(&title, if is_compact_bar { 18 } else { 28 }))
                 .size(13)
                 .color(theme::TEXT_PRIMARY),
-            text(truncate_str(&artist, if is_compact_bar { 16 } else { 26 }))
-                .size(11)
-                .color(theme::TEXT_MUTED),
+            bar_artist_el,
         ]
         .spacing(2)
         .width(Length::Fixed(if is_compact_bar { 126.0 } else { 180.0 })),

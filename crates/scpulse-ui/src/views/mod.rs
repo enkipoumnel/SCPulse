@@ -3,6 +3,7 @@ use crate::{Message, ScPulseUi};
 use iced::widget::{column, container, row, text, tooltip};
 use iced::{Element, Length};
 
+mod artist;
 mod center;
 mod fullscreen;
 mod home;
@@ -12,6 +13,7 @@ mod right_panel;
 mod settings;
 mod sidebar;
 mod track_list;
+use artist::*;
 use center::*;
 use fullscreen::*;
 use home::*;
@@ -80,6 +82,14 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
 }
 
 // ── Left Sidebar ─────────────────────────────────────────────────────────────
+
+pub(super) fn open_artist_msg(track: &scpulse_core::Track) -> Message {
+    Message::OpenArtist {
+        artist_id: track.artist_id,
+        artist_name: track.artist.clone(),
+        track_permalink_url: Some(track.permalink_url.clone()),
+    }
+}
 
 pub(super) fn truncate_str(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {

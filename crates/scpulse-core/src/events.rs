@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::models::{Playlist, Track, UserProfile};
+use crate::models::{ArtistProfile, Playlist, Track, UserProfile};
 
 /// Window lifecycle commands from the System Tray into the `iced` GUI daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,11 @@ pub enum PlayerCommand {
     SyncAccount,
     Search(String),
     ResolveUrl(String),
+    OpenArtist {
+        artist_id: Option<u64>,
+        artist_name: String,
+        track_permalink_url: Option<String>,
+    },
     SetOutputDevice(Option<String>),
     SetAutostart(bool),
     UpdateConfig(Box<AppConfig>),
@@ -98,6 +103,7 @@ pub enum CoreEvent {
         query: String,
         tracks: Vec<Track>,
     },
+    ArtistLoaded(Box<ArtistProfile>),
     LikeToggled {
         track_id: u64,
         title: String,

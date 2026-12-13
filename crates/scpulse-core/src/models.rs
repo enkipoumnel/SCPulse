@@ -21,7 +21,11 @@ pub struct Track {
     pub id: u64,
     pub title: String,
     pub artist: String,
+    #[serde(default)]
+    pub artist_id: Option<u64>,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub playback_count: Option<u64>,
     pub artwork_url: Option<String>,
     pub waveform_url: Option<String>,
     pub permalink_url: String,
@@ -79,4 +83,31 @@ pub struct UserProfile {
     pub id: u64,
     pub username: String,
     pub permalink: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistProfile {
+    pub id: u64,
+    pub username: String,
+    pub permalink: String,
+    pub permalink_url: String,
+    pub avatar_url: Option<String>,
+    pub followers_count: u64,
+    pub track_count: u32,
+    pub verified: bool,
+    pub city: Option<String>,
+    pub description: Option<String>,
+    pub popular_tracks: Vec<Track>,
+    pub latest_tracks: Vec<Track>,
+}
+
+impl ArtistProfile {
+    /// High-resolution 500x500 avatar URL for the artist profile banner.
+    pub fn avatar_hd(&self) -> Option<String> {
+        self.avatar_url.as_ref().map(|url| {
+            url.replace("-large.", "-t500x500.")
+                .replace("-t300x300.", "-t500x500.")
+                .replace("-badge.", "-t500x500.")
+        })
+    }
 }

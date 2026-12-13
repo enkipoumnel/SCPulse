@@ -1,7 +1,7 @@
 use scpulse_audio::{AudioDiskCache, AudioEngine};
 use scpulse_core::{
-    AppConfig, CoreEvent, CredentialStore, LocalDb, PlaybackStatus, PlayerCommand, PlayerSnapshot,
-    Playlist, RepeatMode, Track, UserProfile,
+    AppConfig, ArtistProfile, CoreEvent, CredentialStore, LocalDb, PlaybackStatus, PlayerCommand,
+    PlayerSnapshot, Playlist, RepeatMode, Track, UserProfile,
 };
 use scpulse_sc::{
     login_via_temporary_webview, solve_datadome_captcha_in_window, ResolvedResource,
@@ -70,6 +70,10 @@ enum BgResult {
     },
     ResolveUrlFinished {
         res: Result<ResolvedResource, scpulse_sc::ScError>,
+        client_id: Option<String>,
+    },
+    ArtistLoaded {
+        res: Result<ArtistProfile, scpulse_sc::ScError>,
         client_id: Option<String>,
     },
     RetrySkipTrack {
@@ -404,6 +408,21 @@ impl CoreController {
                     let res = sc.resolve_url(&url).await;
                     let client_id = sc.current_client_id().await;
                     let _ = bg_tx.send(BgResult::ResolveUrlFinished { res, client_id });
+                });
+            }
+            PlayerCommand::OpenArtist {
+                artist_id,
+                artist_name,
+                track_permalink_url,
+            } => {
+                let sc = self.sc.clone();
+                let bg_tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    let res = sc
+                        .get_artist_profile(artist_id, &artist_name, track_permalink_url.as_deref())
+                        .await;
+                    let client_id = sc.current_client_id().await;
+                    let _ = bg_tx.send(BgResult::ArtistLoaded { res, client_id });
                 });
             }
             PlayerCommand::SetOutputDevice(dev) => {

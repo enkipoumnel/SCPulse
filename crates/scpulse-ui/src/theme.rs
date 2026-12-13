@@ -742,3 +742,58 @@ pub fn dark_scrollable(_theme: &Theme, status: scrollable::Status) -> scrollable
         gap: None,
     }
 }
+
+/// Subtle inline clickable artist nickname button (highlights on hover).
+pub fn artist_link_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let text_color = match status {
+        button::Status::Hovered | button::Status::Pressed => ACCENT_BRIGHT,
+        _ => TEXT_MUTED,
+    };
+    button::Style {
+        background: None,
+        text_color,
+        border: Border::default(),
+        ..Default::default()
+    }
+}
+
+/// Spotify-inspired atmospheric gradient header for the Artist Profile page.
+pub fn artist_banner_box(seed: u64) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let palettes: [(Color, Color); 5] = [
+            (
+                Color::from_rgb(76.0 / 255.0, 96.0 / 255.0, 126.0 / 255.0),
+                Color::from_rgb(24.0 / 255.0, 26.0 / 255.0, 40.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(86.0 / 255.0, 58.0 / 255.0, 134.0 / 255.0),
+                Color::from_rgb(24.0 / 255.0, 18.0 / 255.0, 42.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(56.0 / 255.0, 88.0 / 255.0, 118.0 / 255.0),
+                Color::from_rgb(20.0 / 255.0, 24.0 / 255.0, 38.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(104.0 / 255.0, 54.0 / 255.0, 108.0 / 255.0),
+                Color::from_rgb(26.0 / 255.0, 18.0 / 255.0, 36.0 / 255.0),
+            ),
+            (
+                Color::from_rgb(66.0 / 255.0, 74.0 / 255.0, 132.0 / 255.0),
+                Color::from_rgb(20.0 / 255.0, 20.0 / 255.0, 38.0 / 255.0),
+            ),
+        ];
+        let (top_c, bot_c) = palettes[(seed as usize) % palettes.len()];
+        let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, top_c)
+            .add_stop(1.0, bot_c);
+        container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(grad))),
+            border: Border {
+                color: BORDER_CARD,
+                width: 1.0,
+                radius: 18.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}

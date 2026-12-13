@@ -12,7 +12,9 @@ pub use db::{LocalDb, MAX_HISTORY_ENTRIES};
 pub use events::{
     CoreEvent, PlaybackStatus, PlayerCommand, PlayerSnapshot, RepeatMode, UiWindowCommand,
 };
-pub use models::{format_duration_ms, Playlist, StreamProtocol, Track, Transcoding, UserProfile};
+pub use models::{
+    format_duration_ms, ArtistProfile, Playlist, StreamProtocol, Track, Transcoding, UserProfile,
+};
 
 /// Resolves the canonical local application data directory shared by `LocalDb`,
 /// `CredentialStore`, and `AudioDiskCache`.
