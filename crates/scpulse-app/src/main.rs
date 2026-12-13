@@ -91,10 +91,11 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
         start_minimized,
     };
 
-    // Pin wgpu to native Windows DX12 so it never maps 92 MB Vulkan + 69 MB OpenGL drivers into RAM.
+    // Prefer Vulkan on Windows (avoid DX12's huge ~400 MB shader/descriptor heap on AMD/NVIDIA);
+    // iced automatically falls back to tiny-skia if Vulkan is unavailable.
     #[cfg(windows)]
     if std::env::var_os("WGPU_BACKEND").is_none() {
-        std::env::set_var("WGPU_BACKEND", "dx12");
+        std::env::set_var("WGPU_BACKEND", "vulkan");
     }
 
     // Run native iced::daemon on main thread (blocks until Quit SCPulse)
