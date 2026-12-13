@@ -240,6 +240,7 @@ pub struct ScPulseUi {
 
     pub(crate) search_query: String,
     pub(crate) last_search_query: String,
+    pub(crate) search_from_for_you: bool,
     pub(crate) is_searching: bool,
     pub(crate) is_syncing: bool,
     pub(crate) likes_filter: String,
@@ -318,6 +319,7 @@ impl ScPulseUi {
             lyrics_scroll_y: 0.0,
             search_query: String::new(),
             last_search_query: String::new(),
+            search_from_for_you: false,
             is_searching: false,
             is_syncing: false,
             likes_filter: String::new(),

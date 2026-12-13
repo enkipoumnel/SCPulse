@@ -342,6 +342,7 @@ impl ScPulseUi {
                         let _ = self.cmd_tx.send(PlayerCommand::ResolveUrl(q));
                     } else {
                         self.last_search_query = q.clone();
+                        self.search_from_for_you = false;
                         self.is_searching = true;
                         self.active_tab = ActiveTab::Search;
                         self.list_page = 0;
@@ -652,6 +653,7 @@ impl ScPulseUi {
             Message::PlayGenreMix { title, query } => {
                 self.fullscreen_player = false;
                 self.last_search_query = title.clone();
+                self.search_from_for_you = true;
                 self.is_searching = true;
                 self.active_tab = ActiveTab::Search;
                 self.list_page = 0;

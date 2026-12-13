@@ -192,17 +192,36 @@ pub(super) fn build_track_list_view<'a>(
     let start = page * PAGE_SIZE;
     let end = (start + PAGE_SIZE).min(total_items);
 
-    let mut header_row = row![
-        text(heading.to_string())
-            .size(20)
-            .color(theme::TEXT_PRIMARY),
-        container(text(format!("{total_items}")).size(11))
-            .padding([3, 8])
-            .style(theme::status_pill_accent),
-        horizontal_space(),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let mut header_row = row![].spacing(8).align_y(Alignment::Center);
+
+    if app.active_tab == ActiveTab::Search && app.search_from_for_you {
+        header_row = header_row.push(
+            button(text("← Для вас").size(12))
+                .on_press(Message::SelectTab(ActiveTab::ForYou))
+                .padding([6, 12])
+                .style(theme::pill_subtle_button),
+        );
+    } else if matches!(app.active_tab, ActiveTab::PlaylistDetail(_)) {
+        header_row = header_row.push(
+            button(text("← Плейлисты").size(12))
+                .on_press(Message::SelectTab(ActiveTab::Playlists))
+                .padding([6, 12])
+                .style(theme::pill_subtle_button),
+        );
+    }
+
+    header_row = header_row
+        .push(
+            text(heading.to_string())
+                .size(20)
+                .color(theme::TEXT_PRIMARY),
+        )
+        .push(
+            container(text(format!("{total_items}")).size(11))
+                .padding([3, 8])
+                .style(theme::status_pill_accent),
+        )
+        .push(horizontal_space());
 
     if total_items > 0 {
         header_row = header_row

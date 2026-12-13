@@ -116,6 +116,8 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
             app,
             &if app.last_search_query.is_empty() {
                 "Поиск".to_string()
+            } else if app.search_from_for_you {
+                format!("Подборка: {}", app.last_search_query)
             } else {
                 format!("Поиск: {}", app.last_search_query)
             },
