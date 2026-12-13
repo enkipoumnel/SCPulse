@@ -27,6 +27,29 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure Linux & Windows build dependencies
+        run: |
+          NEED_LINUX=0
+          if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists openssl alsa; then
+            NEED_LINUX=1
+          fi
+          NEED_MINGW=0
+          if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+            NEED_MINGW=1
+          fi
+          if [ "$NEED_LINUX" = "1" ] || [ "$NEED_MINGW" = "1" ]; then
+            echo "Installing missing build dependencies..."
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo -n apt-get update && sudo -n apt-get install -y build-essential pkg-config libssl-dev libasound2-dev mingw-w64 zip
+            elif command -v pacman >/dev/null 2>&1; then
+              sudo -n pacman -S --noconfirm --needed base-devel pkgconf openssl alsa-lib mingw-w64-gcc zip
+            elif command -v dnf >/dev/null 2>&1; then
+              sudo -n dnf install -y gcc pkgconf-pkg-config openssl-devel alsa-lib-devel mingw64-gcc zip
+            fi
+          fi
+          pkg-config --modversion openssl alsa
+          x86_64-w64-mingw32-gcc --version | head -n 1
+
       - name: Ensure Rust toolchain & Windows target
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -38,24 +61,6 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
           rustc --version
           cargo --version
-
-      - name: Ensure mingw-w64 cross-compiler for Windows builds
-        run: |
-          if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
-            echo "x86_64-w64-mingw32-gcc not found; attempting automatic install..."
-            if command -v apt-get >/dev/null 2>&1; then
-              sudo -n apt-get update && sudo -n apt-get install -y mingw-w64
-            elif command -v pacman >/dev/null 2>&1; then
-              sudo -n pacman -S --noconfirm mingw-w64-gcc
-            elif command -v dnf >/dev/null 2>&1; then
-              sudo -n dnf install -y mingw64-gcc
-            fi
-          fi
-          if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
-            echo "::error::mingw-w64 is required for Windows releases. Install it on the runner (e.g. 'sudo apt install -y mingw-w64' or 'sudo pacman -S mingw-w64-gcc')."
-            exit 1
-          fi
-          x86_64-w64-mingw32-gcc --version | head -n 1
 
       - name: Run workspace tests
         run: cargo test --workspace
