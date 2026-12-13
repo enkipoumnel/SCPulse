@@ -18,37 +18,60 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         .height(Length::Fill);
 
     if let Some(banner) = &app.status_banner {
-        let mut banner_row = row![
-            text(banner).size(12).color(theme::ACCENT_SOFT),
-            horizontal_space(),
+        let top_banner_row = row![
+            text(banner)
+                .size(12)
+                .color(theme::ACCENT_SOFT)
+                .width(Length::Fill),
+            button(widgets::icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY))
+                .on_press(Message::DismissBanner)
+                .padding(4)
+                .style(theme::ghost_icon_button(false)),
         ]
         .spacing(10)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
+        let mut has_actions = false;
 
         if app.pending_captcha.is_some() {
-            banner_row = banner_row.push(
-                button(text("Пройти CAPTCHA").size(12))
-                    .on_press(Message::SolvePendingCaptcha)
-                    .padding([5, 12])
-                    .style(theme::primary_button),
+            has_actions = true;
+            actions_row = actions_row.push(
+                button(
+                    text("Пройти CAPTCHA")
+                        .size(12)
+                        .wrapping(text::Wrapping::None),
+                )
+                .on_press(Message::SolvePendingCaptcha)
+                .padding([5, 12])
+                .style(theme::primary_button),
             );
         }
 
         match app.banner_action {
             crate::BannerAction::Relogin => {
-                banner_row = banner_row.push(
-                    button(text("Войти снова").size(12))
-                        .on_press(Message::LoginWithWebView)
-                        .padding([5, 12])
-                        .style(theme::hero_cta_button),
+                has_actions = true;
+                actions_row = actions_row.push(
+                    button(
+                        text("Войти снова")
+                            .size(12)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .on_press(Message::LoginWithWebView)
+                    .padding([5, 12])
+                    .style(theme::hero_cta_button),
                 );
             }
             crate::BannerAction::OpenInBrowser if app.snapshot.current_track.is_some() => {
-                banner_row = banner_row.push(
+                has_actions = true;
+                actions_row = actions_row.push(
                     button(
                         row![
                             widgets::icon(IconKind::ExternalLink, 12.0, theme::TEXT_ON_ACCENT),
-                            text("Открыть на SoundCloud").size(12),
+                            text("Открыть на SoundCloud")
+                                .size(12)
+                                .wrapping(text::Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -61,15 +84,17 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
             _ => {}
         }
 
-        banner_row = banner_row.push(
-            button(widgets::icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY))
-                .on_press(Message::DismissBanner)
-                .padding(4)
-                .style(theme::ghost_icon_button(false)),
-        );
+        let banner_body: Element<'_, Message> = if has_actions {
+            column![top_banner_row, actions_row]
+                .spacing(8)
+                .width(Length::Fill)
+                .into()
+        } else {
+            top_banner_row.into()
+        };
 
         content = content.push(
-            container(banner_row)
+            container(banner_body)
                 .padding([8, 12])
                 .width(Length::Fill)
                 .style(theme::banner_box),
