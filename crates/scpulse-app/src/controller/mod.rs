@@ -73,6 +73,7 @@ enum BgResult {
         query: String,
         res: Result<Vec<Track>, scpulse_sc::ScError>,
         client_id: Option<String>,
+        auto_play: bool,
     },
     ResolveUrlFinished {
         res: Result<ResolvedResource, scpulse_sc::ScError>,
@@ -425,6 +426,21 @@ impl CoreController {
                         query,
                         res,
                         client_id,
+                        auto_play: false,
+                    });
+                });
+            }
+            PlayerCommand::PlayGenreMix { title, query } => {
+                let sc = self.sc.clone();
+                let bg_tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    let res = sc.search_tracks(&query, 30).await;
+                    let client_id = sc.current_client_id().await;
+                    let _ = bg_tx.send(BgResult::SearchFinished {
+                        query: title,
+                        res,
+                        client_id,
+                        auto_play: true,
                     });
                 });
             }

@@ -76,6 +76,10 @@ pub enum PlayerCommand {
     Logout,
     SyncAccount,
     Search(String),
+    PlayGenreMix {
+        title: String,
+        query: String,
+    },
     ResolveUrl(String),
     OpenArtist {
         artist_id: Option<u64>,

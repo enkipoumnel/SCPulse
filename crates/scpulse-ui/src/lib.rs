@@ -32,6 +32,7 @@ pub enum BannerAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     Home,
+    ForYou,
     Stream,
     Likes,
     Playlists,
@@ -108,6 +109,11 @@ pub enum Message {
     PlayArtistLatest(usize),
     ToggleFavoriteArtist(FavoriteArtist),
     StartMyWave(bool),
+    PlayGenreMix {
+        title: String,
+        query: String,
+    },
+    PlayForgottenLikes,
     OpenExternalUrl(String),
 
     // Playback Controls

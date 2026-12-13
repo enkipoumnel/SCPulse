@@ -17,10 +17,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetCursorPos,
-    PostMessageW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, HICON, HWND_TOPMOST, ICONINFO, LWA_ALPHA, SPI_GETWORKAREA,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, SystemParametersInfoW, HICON,
+    HWND_TOPMOST, ICONINFO, IDC_ARROW, IDC_HAND, LWA_ALPHA, SPI_GETWORKAREA, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -281,7 +282,7 @@ unsafe fn create_tray_menu_window(owner_hwnd: HWND) -> HWND {
         cbWndExtra: 0,
         hInstance: hinstance,
         hIcon: null_mut(),
-        hCursor: null_mut(),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
         hbrBackground: null_mut(),
         lpszMenuName: null(),
         lpszClassName: class_name.as_ptr(),
@@ -337,6 +338,16 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 ShowWindow(hwnd, SW_HIDE);
             }
             0
+        }
+        WM_SETCURSOR => {
+            let over_item = TRAY_MENU_STATE.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.hovered_idx.is_some())
+            });
+            let cursor = LoadCursorW(null_mut(), if over_item { IDC_HAND } else { IDC_ARROW });
+            SetCursor(cursor);
+            1
         }
         WM_MOUSEMOVE => {
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;

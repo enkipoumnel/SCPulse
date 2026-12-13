@@ -331,6 +331,7 @@ impl CoreController {
                 query,
                 res,
                 client_id,
+                auto_play,
             } => {
                 self.persist_client_id_value(client_id);
                 match res {
@@ -340,9 +341,27 @@ impl CoreController {
                                 t.liked = true;
                             }
                         }
-                        let _ = self
-                            .event_tx
-                            .send(CoreEvent::SearchResults { query, tracks });
+                        if auto_play && tracks.len() > 1 {
+                            for i in (1..tracks.len()).rev() {
+                                let mut x = self.rng_seed.max(1);
+                                x ^= x << 13;
+                                x ^= x >> 7;
+                                x ^= x << 17;
+                                self.rng_seed = x;
+                                let j = (x as usize) % (i + 1);
+                                tracks.swap(i, j);
+                            }
+                        }
+                        let _ = self.event_tx.send(CoreEvent::SearchResults {
+                            query,
+                            tracks: tracks.clone(),
+                        });
+                        if auto_play && !tracks.is_empty() {
+                            self.queue = tracks;
+                            self.emit_queue();
+                            self.queue_index = 0;
+                            self.start_current_track().await;
+                        }
                     }
                     Err(err) => {
                         let _ = self

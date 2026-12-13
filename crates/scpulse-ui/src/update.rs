@@ -585,6 +585,35 @@ impl ScPulseUi {
                 let _ = self.cmd_tx.send(PlayerCommand::StartMyWave { refresh });
                 Task::none()
             }
+            Message::PlayGenreMix { title, query } => {
+                self.fullscreen_player = false;
+                self.last_search_query = title.clone();
+                self.is_searching = true;
+                self.active_tab = ActiveTab::Search;
+                self.list_page = 0;
+                self.status_banner = Some(format!("Собираем подборку «{title}»…"));
+                let _ = self.cmd_tx.send(PlayerCommand::PlayGenreMix { title, query });
+                Task::none()
+            }
+            Message::PlayForgottenLikes => {
+                if self.liked_tracks.is_empty() {
+                    self.status_banner = Some(
+                        "Добавьте треки в Избранное, чтобы слушать «Забытые хиты».".into(),
+                    );
+                    return Task::none();
+                }
+                let half = self.liked_tracks.len() / 2;
+                let tracks: Vec<Track> = self.liked_tracks[half..].iter().rev().cloned().collect();
+                let tracks = if tracks.is_empty() {
+                    self.liked_tracks.clone()
+                } else {
+                    tracks
+                };
+                let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(true));
+                self.start_queue(tracks, 0);
+                self.status_banner = Some("Запущены «Забытые хиты» из вашего Избранного.".into());
+                Task::none()
+            }
             Message::OpenExternalUrl(url) => {
                 if url.starts_with("https://") {
                     let _ = self.cmd_tx.send(PlayerCommand::OpenExternalUrl(url));

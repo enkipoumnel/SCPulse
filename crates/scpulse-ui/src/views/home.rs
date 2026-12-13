@@ -189,9 +189,22 @@ pub(super) fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
 
 pub(super) fn build_for_you_section(app: &ScPulseUi) -> Element<'_, Message> {
     let header = row![
-        text("Для вас").size(17).color(theme::TEXT_PRIMARY),
-        widgets::icon(IconKind::ChevronRight, 14.0, theme::TEXT_MUTED),
+        button(
+            row![
+                text("Для вас").size(17).color(theme::TEXT_PRIMARY),
+                widgets::icon(IconKind::ChevronRight, 14.0, theme::ACCENT_BRIGHT),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SelectTab(ActiveTab::ForYou))
+        .padding([2, 4])
+        .style(theme::ghost_icon_button(false)),
         horizontal_space(),
+        button(text("Все жанры и подборки ›").size(12))
+            .on_press(Message::SelectTab(ActiveTab::ForYou))
+            .padding([4, 10])
+            .style(theme::artist_link_button),
     ]
     .spacing(4)
     .align_y(Alignment::Center);
