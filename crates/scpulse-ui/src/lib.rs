@@ -186,6 +186,7 @@ pub struct ScPulseUi {
     pub(crate) search_query: String,
     pub(crate) last_search_query: String,
     pub(crate) is_searching: bool,
+    pub(crate) is_syncing: bool,
     pub(crate) likes_filter: String,
     pub(crate) manual_token_input: String,
     pub(crate) proxy_input: String,
@@ -240,6 +241,7 @@ impl ScPulseUi {
             search_query: String::new(),
             last_search_query: String::new(),
             is_searching: false,
+            is_syncing: false,
             likes_filter: String::new(),
             manual_token_input: String::new(),
             proxy_input,
@@ -870,6 +872,10 @@ impl ScPulseUi {
                 Task::none()
             }
             Message::SyncAccount => {
+                if self.is_syncing {
+                    return Task::none();
+                }
+                self.is_syncing = true;
                 self.status_banner =
                     Some("Синхронизируем избранное, плейлисты и ленту SoundCloud...".into());
                 let _ = self.cmd_tx.send(PlayerCommand::SyncAccount);
@@ -977,19 +983,23 @@ impl ScPulseUi {
             }
             CoreEvent::AccountSynced(profile) => {
                 self.username = Some(profile.username);
+                self.is_syncing = false;
                 self.status_banner = Some("Аккаунт SoundCloud синхронизирован!".into());
                 Task::none()
             }
             CoreEvent::LikesUpdated(likes) => {
                 self.liked_tracks = likes;
+                self.is_syncing = false;
                 self.prefetch_visible_media()
             }
             CoreEvent::PlaylistsUpdated(pls) => {
                 self.playlists = pls;
+                self.is_syncing = false;
                 Task::none()
             }
             CoreEvent::StreamFeedUpdated(feed) => {
                 self.stream_feed = feed;
+                self.is_syncing = false;
                 self.prefetch_visible_media()
             }
             CoreEvent::SearchResults { query, tracks } => {
@@ -1046,6 +1056,7 @@ impl ScPulseUi {
             }
             CoreEvent::Error(err) => {
                 self.is_searching = false;
+                self.is_syncing = false;
                 self.status_banner = Some(err);
                 Task::none()
             }

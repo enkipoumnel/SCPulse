@@ -642,6 +642,26 @@ pub fn dark_input(_theme: &Theme, status: text_input::Status) -> text_input::Sty
     }
 }
 
+/// Invisible interactive scrubber overlay placed atop active waveforms for zero-overhead click/drag seeking.
+pub fn transparent_seek_slider(_theme: &Theme, _status: slider::Status) -> slider::Style {
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (
+                Background::Color(Color::TRANSPARENT),
+                Background::Color(Color::TRANSPARENT),
+            ),
+            width: 0.0,
+            border: Border::default(),
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: 0.0 },
+            background: Background::Color(Color::TRANSPARENT),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        },
+    }
+}
+
 pub fn accent_slider(_theme: &Theme, status: slider::Status) -> slider::Style {
     let handle_radius = match status {
         slider::Status::Hovered | slider::Status::Dragged => 6.5,

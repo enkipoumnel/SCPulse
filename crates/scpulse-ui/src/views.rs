@@ -3,7 +3,7 @@ use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{search_input_id, ActiveTab, Message, RightPanelMode, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, slider, text, text_input,
+    button, column, container, horizontal_space, row, scrollable, slider, stack, text, text_input,
     toggler, tooltip, vertical_space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
@@ -189,7 +189,11 @@ fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
         Some(user) => (
             theme::STATUS_GREEN,
             format!("@{user}"),
-            "Синхронизировать",
+            if app.is_syncing {
+                "Синхронизация…"
+            } else {
+                "Синхронизировать"
+            },
             Message::SyncAccount,
         ),
         None => (
@@ -611,8 +615,9 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
     let count = featured.len().max(1);
     let active_idx = app.hero_index.min(count - 1);
 
+    let featured_track = featured.get(active_idx).cloned();
     let (badge, title, subtitle, seed, is_liked, art_handle) =
-        if let Some(track) = featured.get(active_idx) {
+        if let Some(ref track) = featured_track {
             (
                 "Новый релиз",
                 truncate_str(&track.title, 34),
@@ -674,22 +679,29 @@ fn build_hero_banner(app: &ScPulseUi) -> Element<'_, Message> {
         .on_press(Message::PlayHero)
         .padding([8, 18])
         .style(theme::hero_cta_button),
-        button(widgets::icon(
+        tip(
+            button(widgets::icon(
+                if is_liked {
+                    IconKind::HeartFilled
+                } else {
+                    IconKind::Heart
+                },
+                14.0,
+                if is_liked {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_PRIMARY
+                },
+            ))
+            .on_press_maybe(featured_track.map(Message::ToggleLikeTrack))
+            .padding(8)
+            .style(theme::pill_subtle_button),
             if is_liked {
-                IconKind::HeartFilled
+                "Убрать из избранного"
             } else {
-                IconKind::Heart
+                "Добавить в избранное"
             },
-            14.0,
-            if is_liked {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_PRIMARY
-            },
-        ))
-        .on_press(Message::ToggleLikeCurrent)
-        .padding(8)
-        .style(theme::pill_subtle_button),
+        ),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -1506,21 +1518,38 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
         16.0,
     );
 
+    let wave_visual = widgets::waveform(
+        seed,
+        real_wf,
+        progress,
+        app.snapshot.current_track.is_some(),
+        is_playing,
+        app.anim_phase,
+        42,
+        26.0,
+    );
+    let interactive_wave: Element<'_, Message> = if duration_ms > 0 {
+        let scrub = slider(
+            0.0..=(duration_ms as f32),
+            active_pos_ms as f32,
+            Message::SeekDragging,
+        )
+        .on_release(Message::SeekCommit)
+        .step(1000.0_f32)
+        .width(Length::Fill)
+        .height(26.0)
+        .style(theme::transparent_seek_slider);
+        stack![wave_visual, scrub].width(Length::Fill).into()
+    } else {
+        wave_visual
+    };
+
     let wave_row = row![
         text(format_duration_ms(active_pos_ms))
             .size(10)
             .wrapping(text::Wrapping::None)
             .color(theme::TEXT_MUTED),
-        widgets::waveform(
-            seed,
-            real_wf,
-            progress,
-            app.snapshot.current_track.is_some(),
-            is_playing,
-            app.anim_phase,
-            42,
-            26.0,
-        ),
+        interactive_wave,
         text(format_duration_ms(duration_ms))
             .size(10)
             .wrapping(text::Wrapping::None)
@@ -1901,22 +1930,41 @@ fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         22.0,
     );
 
+    let full_wave_visual = widgets::waveform(
+        seed,
+        real_wf,
+        progress,
+        app.snapshot.current_track.is_some(),
+        is_playing,
+        app.anim_phase,
+        64,
+        48.0,
+    );
+    let full_wave: Element<'_, Message> = if duration_ms > 0 {
+        let scrub = slider(
+            0.0..=(duration_ms as f32),
+            active_pos_ms as f32,
+            Message::SeekDragging,
+        )
+        .on_release(Message::SeekCommit)
+        .step(1000.0_f32)
+        .width(Length::Fill)
+        .height(48.0)
+        .style(theme::transparent_seek_slider);
+        stack![full_wave_visual, scrub].width(Length::Fill).into()
+    } else {
+        full_wave_visual
+    };
+
     let wave_row = row![
         text(format_duration_ms(active_pos_ms))
             .size(12)
+            .wrapping(text::Wrapping::None)
             .color(theme::TEXT_SECONDARY),
-        widgets::waveform(
-            seed,
-            real_wf,
-            progress,
-            app.snapshot.current_track.is_some(),
-            is_playing,
-            app.anim_phase,
-            64,
-            48.0,
-        ),
+        full_wave,
         text(format_duration_ms(duration_ms))
             .size(12)
+            .wrapping(text::Wrapping::None)
             .color(theme::TEXT_SECONDARY),
     ]
     .spacing(12)
@@ -2077,10 +2125,15 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                     .on_press(Message::LoginWithWebView)
                     .padding([8, 16])
                     .style(theme::hero_cta_button),
-                button(text("Синхронизировать").size(13))
-                    .on_press(Message::SyncAccount)
-                    .padding([8, 14])
-                    .style(theme::pill_subtle_button),
+                button(text(if app.is_syncing {
+                    "Синхронизация…"
+                } else {
+                    "Синхронизировать"
+                })
+                .size(13))
+                .on_press_maybe((!app.is_syncing).then_some(Message::SyncAccount))
+                .padding([8, 14])
+                .style(theme::pill_subtle_button),
                 button(text(if app.confirm_logout {
                     "Подтвердить выход?"
                 } else {
@@ -2115,9 +2168,23 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::card_box);
 
+    let proxy_dirty = app.proxy_input.trim() != app.config.proxy_url.as_deref().unwrap_or("");
+    let mut proxy_header = row![
+        text("Сетевой прокси (игры идут напрямую)").size(16),
+        horizontal_space(),
+    ]
+    .align_y(Alignment::Center);
+    if proxy_dirty {
+        proxy_header = proxy_header.push(
+            container(text("Не сохранено").size(10))
+                .padding([3, 8])
+                .style(theme::status_pill_accent),
+        );
+    }
+
     let proxy_card = container(
         column![
-            text("Сетевой прокси (игры идут напрямую)").size(16),
+            proxy_header,
             text("Оставьте пустым для системного прокси или укажите адрес, например http://127.0.0.1:7897.")
                 .size(12)
                 .color(theme::TEXT_MUTED),
@@ -2170,7 +2237,10 @@ fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 .label("Автозапуск с системой в фоновом режиме (Game Mode)")
                 .on_toggle(Message::ToggleAutostart)
                 .style(theme::accent_toggler),
-            text("Горячие клавиши: Ctrl+Alt+Space (Пауза) • Ctrl+Alt+←/→ (Треки) • Ctrl+Alt+↑/↓ (Громкость) • Ctrl+Alt+L (Лайк)")
+            text("Внутри окна: Ctrl+F (Поиск) • Ctrl+Space (Пауза) • Ctrl+←/→ (Перемотка ±5с) • Esc (Свернуть)")
+                .size(12)
+                .color(theme::TEXT_SECONDARY),
+            text("Глобальные хоткеи (Windows): Ctrl+Alt+Space (Пауза) • Ctrl+Alt+←/→ (Треки) • Ctrl+Alt+↑/↓ (Громкость) • Ctrl+Alt+L (Лайк)")
                 .size(12)
                 .color(theme::TEXT_MUTED),
         ]
