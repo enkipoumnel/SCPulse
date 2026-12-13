@@ -89,6 +89,7 @@ pub enum Message {
     ToggleShuffle,
     CycleRepeat,
     ToggleLikeCurrent,
+    OpenCurrentInBrowser,
     VolumeChanged(f32),
     SeekDragging(f32),
     SeekCommit,
@@ -691,6 +692,18 @@ impl ScPulseUi {
                 let _ = self.cmd_tx.send(PlayerCommand::ToggleLikeCurrent);
                 Task::none()
             }
+            Message::OpenCurrentInBrowser => {
+                if let Some(track) = &self.snapshot.current_track {
+                    if track.permalink_url.starts_with("https://") {
+                        open_url_default_browser(&track.permalink_url);
+                        self.status_banner = Some(format!(
+                            "Открыто на SoundCloud: {} — {}",
+                            track.artist, track.title
+                        ));
+                    }
+                }
+                Task::none()
+            }
             Message::VolumeChanged(v) => {
                 self.snapshot.volume = v;
                 let _ = self.cmd_tx.send(PlayerCommand::SetVolume(v));
@@ -936,6 +949,29 @@ impl ScPulseUi {
 
         Subscription::batch(subs)
     }
+}
+
+fn open_url_default_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn open_main_window() -> (window::Id, Task<window::Id>) {

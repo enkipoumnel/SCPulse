@@ -319,6 +319,31 @@ fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
             );
         }
 
+        if banner.contains("401") || banner.contains("expired") {
+            banner_row = banner_row.push(
+                button(text("Войти снова").size(12))
+                    .on_press(Message::LoginWithWebView)
+                    .padding([5, 12])
+                    .style(theme::hero_cta_button),
+            );
+        } else if (banner.contains("антибот") || banner.contains("CAPTCHA"))
+            && app.snapshot.current_track.is_some()
+        {
+            banner_row = banner_row.push(
+                button(
+                    row![
+                        widgets::icon(IconKind::ExternalLink, 12.0, theme::TEXT_ON_ACCENT),
+                        text("Открыть на SoundCloud").size(12),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::OpenCurrentInBrowser)
+                .padding([5, 12])
+                .style(theme::hero_cta_button),
+            );
+        }
+
         banner_row = banner_row.push(
             button(widgets::icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY))
                 .on_press(Message::DismissBanner)
@@ -1062,17 +1087,70 @@ fn build_track_list_view<'a>(
     }
 
     if total_items == 0 {
-        let hint = if app.username.is_none() && app.active_tab == ActiveTab::Likes {
-            "Войдите в аккаунт SoundCloud, чтобы синхронизировать избранные треки и плейлисты."
-        } else {
-            "Здесь пока нет треков. Попробуйте поиск сверху или нажмите «Синхронизировать»."
+        let (icon_kind, empty_title, hint, cta_label, cta_msg) = match app.active_tab {
+            ActiveTab::Likes if app.username.is_none() => (
+                IconKind::Heart,
+                "Войдите, чтобы увидеть Избранное",
+                "Авторизуйтесь в SoundCloud — ваши лайки и плейлисты синхронизируются автоматически.",
+                "Войти в SoundCloud",
+                Message::LoginWithWebView,
+            ),
+            ActiveTab::Likes => (
+                IconKind::Heart,
+                "В Избранном пока пусто",
+                "Нажмите «Синхронизировать», чтобы подтянуть лайки с аккаунта SoundCloud, или ставьте ♥ любимым трекам.",
+                "Синхронизировать",
+                Message::SyncAccount,
+            ),
+            ActiveTab::Stream => (
+                IconKind::Stream,
+                "Лента пока пуста",
+                "Синхронизируйте аккаунт, чтобы загрузить свежие треки от артистов, на которых вы подписаны.",
+                "Синхронизировать",
+                Message::SyncAccount,
+            ),
+            ActiveTab::Search => (
+                IconKind::Search,
+                "Начните поиск по SoundCloud",
+                "Введите название трека, имя артиста или вставьте прямую ссылку https://soundcloud.com/...",
+                "На главную",
+                Message::SelectTab(ActiveTab::Home),
+            ),
+            _ => (
+                IconKind::History,
+                "Здесь пока нет треков",
+                "Запустите любой трек из поиска или ленты — он появится здесь автоматически.",
+                "На главную",
+                Message::SelectTab(ActiveTab::Home),
+            ),
         };
-        col = col.push(
-            container(text(hint).size(13).color(theme::TEXT_MUTED))
-                .padding(24)
-                .width(Length::Fill)
-                .style(theme::card_box),
-        );
+
+        let icon_badge = container(widgets::icon(icon_kind, 26.0, theme::ACCENT_BRIGHT))
+            .width(Length::Fixed(56.0))
+            .height(Length::Fixed(56.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(theme::status_pill_accent);
+
+        let empty_card = container(
+            column![
+                icon_badge,
+                text(empty_title).size(16).color(theme::TEXT_PRIMARY),
+                text(hint).size(12).color(theme::TEXT_MUTED),
+                button(text(cta_label).size(12))
+                    .on_press(cta_msg)
+                    .padding([8, 18])
+                    .style(theme::hero_cta_button),
+            ]
+            .spacing(10)
+            .align_x(Alignment::Center),
+        )
+        .padding([36, 24])
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .style(theme::card_box);
+
+        col = col.push(empty_card);
         return col.into();
     }
 
@@ -1247,15 +1325,32 @@ fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
 
     let is_playing = app.snapshot.status == PlaybackStatus::Playing;
 
-    let top_row = row![
+    let mut top_row = row![
         text("Сейчас играет").size(11).color(theme::TEXT_MUTED),
         horizontal_space(),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    if app.snapshot.current_track.is_some() {
+        top_row = top_row.push(
+            button(widgets::icon(
+                IconKind::ExternalLink,
+                13.0,
+                theme::TEXT_SECONDARY,
+            ))
+            .on_press(Message::OpenCurrentInBrowser)
+            .padding(4)
+            .style(theme::ghost_icon_button(false)),
+        );
+    }
+
+    top_row = top_row.push(
         button(widgets::icon(IconKind::Expand, 13.0, theme::TEXT_SECONDARY))
             .on_press(Message::ToggleFullscreenPlayer)
             .padding(4)
             .style(theme::ghost_icon_button(false)),
-    ]
-    .align_y(Alignment::Center);
+    );
 
     let cover = widgets::track_cover(
         seed,
@@ -1372,7 +1467,7 @@ fn build_queue_or_lyrics_card(app: &ScPulseUi) -> Element<'_, Message> {
     let queue_active = app.right_panel_mode == RightPanelMode::Queue;
     let lyrics_active = app.right_panel_mode == RightPanelMode::Lyrics;
 
-    let tab_bar = row![
+    let mut tab_bar = row![
         button(text(format!("Очередь ({})", app.active_queue.len())).size(12))
             .on_press(Message::SetRightPanelMode(RightPanelMode::Queue))
             .padding([5, 10])
@@ -1385,6 +1480,14 @@ fn build_queue_or_lyrics_card(app: &ScPulseUi) -> Element<'_, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
+
+    if lyrics_active {
+        tab_bar = tab_bar.push(
+            container(text("LIVE").size(9))
+                .padding([3, 7])
+                .style(theme::status_pill_accent),
+        );
+    }
 
     let body: Element<'_, Message> = match app.right_panel_mode {
         RightPanelMode::Queue => build_queue_list(app),
