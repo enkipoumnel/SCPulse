@@ -161,6 +161,144 @@ fn allocate_ephemeral_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Opens a visible temporary browser window directly to SoundCloud's DataDome CAPTCHA page so the
+/// user can solve the human verification themselves. Once solved, captures the resulting `datadome`
+/// cookie and immediately terminates the browser process (0 MB left in RAM).
+pub async fn solve_datadome_captcha_in_window(
+    captcha_url: &str,
+    user_agent: &str,
+    proxy_url: Option<&str>,
+) -> Result<String, WebViewAuthError> {
+    let browser_bin = find_browser_executable().ok_or(WebViewAuthError::BrowserNotFound)?;
+    let debug_port =
+        allocate_ephemeral_port().map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let temp_profile = std::env::temp_dir().join(format!("scpulse_captcha_{unique}"));
+    std::fs::create_dir_all(&temp_profile)
+        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+
+    info!("Opening visible browser window for user CAPTCHA verification...");
+
+    let mut cmd = Command::new(&browser_bin);
+    cmd.arg(format!("--app={captcha_url}"))
+        .arg(format!("--user-data-dir={}", temp_profile.display()))
+        .arg(format!("--remote-debugging-port={debug_port}"))
+        .arg("--remote-allow-origins=*")
+        .arg(format!("--user-agent={user_agent}"))
+        .arg("--window-size=480,660")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-extensions")
+        .arg("--disable-sync");
+
+    if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
+        cmd.arg(format!("--proxy-server={}", proxy.trim()));
+    }
+
+    let mut child = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+
+    let version_endpoint = format!("http://127.0.0.1:{debug_port}/json/version");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+    let mut initial_datadome: Option<String> = None;
+    let mut solved_cookie: Option<String> = None;
+
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+
+        if let Ok(resp) = http.get(&version_endpoint).send().await {
+            if let Ok(info) = resp.json::<CdpVersionInfo>().await {
+                if let Some(ws_url) = info.ws_url {
+                    if let Ok(Some(cookie_val)) = poll_named_cookie_over_cdp(&ws_url, "datadome").await {
+                        if initial_datadome.is_none() {
+                            // Capture initial pre-solve cookie (if any) or check if page already navigated away
+                            if !is_still_on_captcha_page(&http, debug_port).await {
+                                solved_cookie = Some(cookie_val);
+                                let _ = close_browser_over_cdp(&ws_url).await;
+                                break;
+                            }
+                            initial_datadome = Some(cookie_val);
+                        } else if initial_datadome.as_deref() != Some(cookie_val.as_str())
+                            || !is_still_on_captcha_page(&http, debug_port).await
+                        {
+                            info!("User completed CAPTCHA; captured fresh datadome cookie!");
+                            solved_cookie = Some(cookie_val);
+                            let _ = close_browser_over_cdp(&ws_url).await;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let _ = std::fs::remove_dir_all(&temp_profile);
+
+    match solved_cookie {
+        Some(c) => Ok(c),
+        None if tokio::time::Instant::now() >= deadline => Err(WebViewAuthError::TimedOut),
+        None => Err(WebViewAuthError::CancelledByUser),
+    }
+}
+
+async fn is_still_on_captcha_page(http: &reqwest::Client, debug_port: u16) -> bool {
+    let list_url = format!("http://127.0.0.1:{debug_port}/json/list");
+    if let Ok(resp) = http.get(&list_url).send().await {
+        if let Ok(pages) = resp.json::<serde_json::Value>().await {
+            if let Some(arr) = pages.as_array() {
+                return arr.iter().any(|p| {
+                    p.get("url")
+                        .and_then(|u| u.as_str())
+                        .is_some_and(|u| u.contains("captcha-delivery.com"))
+                });
+            }
+        }
+    }
+    true
+}
+
+async fn poll_named_cookie_over_cdp(ws_url: &str, cookie_name: &str) -> Result<Option<String>, String> {
+    let response = cdp_single_command(ws_url, r#"{"id":1,"method":"Storage.getCookies"}"#).await?;
+    let json: serde_json::Value =
+        serde_json::from_str(&response).map_err(|e| format!("Invalid CDP JSON: {e}"))?;
+
+    if let Some(cookies) = json
+        .get("result")
+        .and_then(|r| r.get("cookies"))
+        .and_then(|c| c.as_array())
+    {
+        for cookie in cookies {
+            let name = cookie.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let value = cookie.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            if name == cookie_name && !value.is_empty() {
+                return Ok(Some(value.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 async fn poll_cookies_over_cdp(ws_url: &str) -> Result<Option<String>, String> {
     let response = cdp_single_command(ws_url, r#"{"id":1,"method":"Storage.getCookies"}"#).await?;
     let json: serde_json::Value =

@@ -13,7 +13,7 @@ use tracing::{debug, info, warn};
 
 const SC_BASE_WEB: &str = "https://soundcloud.com";
 const SC_API_V2: &str = "https://api-v2.soundcloud.com";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Debug, Error)]
 pub enum ScError {
@@ -25,8 +25,8 @@ pub enum ScError {
     Unauthorized(u16),
     #[error("SoundCloud API returned status {status}: {body}")]
     ApiStatus { status: u16, body: String },
-    #[error("SoundCloud blocked write action with anti-bot CAPTCHA on this IP")]
-    CaptchaBlocked,
+    #[error("SoundCloud requested human CAPTCHA verification")]
+    CaptchaBlocked(String),
     #[error("Track '{0}' has no compatible pure-Rust stream (MP3/AAC) or is geo-blocked")]
     NoCompatibleStream(String),
     #[error("Invalid URL or resource type: {0}")]
@@ -51,6 +51,7 @@ pub struct SoundCloudClient {
     http: reqwest::Client,
     client_id: Arc<RwLock<Option<String>>>,
     oauth_token: Arc<RwLock<Option<String>>>,
+    datadome_cookie: Arc<RwLock<Option<String>>>,
 }
 
 impl SoundCloudClient {
@@ -87,7 +88,12 @@ impl SoundCloudClient {
             http,
             client_id: Arc::new(RwLock::new(cached_client_id)),
             oauth_token: Arc::new(RwLock::new(oauth_token)),
+            datadome_cookie: Arc::new(RwLock::new(None)),
         })
+    }
+
+    pub async fn set_datadome_cookie(&self, cookie: Option<String>) {
+        *self.datadome_cookie.write().await = cookie;
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
@@ -413,23 +419,31 @@ impl SoundCloudClient {
             "{SC_API_V2}/users/{user_id}/track_likes/{track_id}?client_id={cid}"
         );
 
-        let req = if liked {
+        let mut req = if liked {
             self.http.put(&url)
         } else {
             self.http.delete(&url)
         };
 
-        let resp = req
+        req = req
             .header(header::AUTHORIZATION, format!("OAuth {token}"))
-            .header(header::CONTENT_LENGTH, "0")
-            .send()
-            .await?;
+            .header(header::CONTENT_LENGTH, "0");
+
+        if let Some(dd) = self.datadome_cookie.read().await.as_ref() {
+            req = req.header(header::COOKIE, format!("datadome={dd}"));
+        }
+
+        let resp = req.send().await?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             if status == 403 && body.contains("captcha-delivery.com") {
-                return Err(ScError::CaptchaBlocked);
+                let captcha_url = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| "https://soundcloud.com".to_string());
+                return Err(ScError::CaptchaBlocked(captcha_url));
             }
             return Err(ScError::ApiStatus { status, body });
         }

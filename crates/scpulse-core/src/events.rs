@@ -64,6 +64,10 @@ pub enum PlayerCommand {
     SetShuffle(bool),
     SetRepeat(RepeatMode),
     ToggleLikeCurrent,
+    SolveCaptcha {
+        url: String,
+        retry_like: Option<(u64, bool)>,
+    },
     LoginWithWebView,
     SetOAuthToken(String),
     Logout,
@@ -99,6 +103,11 @@ pub enum CoreEvent {
         subtitle: String,
         artwork_url: Option<String>,
         liked: bool,
+    },
+    CaptchaRequired {
+        url: String,
+        track_id: u64,
+        target_liked: bool,
     },
     Error(String),
 }

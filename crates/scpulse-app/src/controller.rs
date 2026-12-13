@@ -3,7 +3,10 @@ use scpulse_core::{
     AppConfig, CoreEvent, CredentialStore, LocalDb, PlaybackStatus, PlayerCommand, PlayerSnapshot,
     Playlist, RepeatMode, Track, UserProfile,
 };
-use scpulse_sc::{login_via_temporary_webview, ResolvedResource, SoundCloudClient};
+use scpulse_sc::{
+    login_via_temporary_webview, solve_datadome_captcha_in_window, ResolvedResource,
+    SoundCloudClient, USER_AGENT,
+};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -275,6 +278,40 @@ impl CoreController {
             }
             PlayerCommand::ToggleLikeCurrent => {
                 self.toggle_like_current_track().await;
+            }
+            PlayerCommand::SolveCaptcha { url, retry_like } => {
+                match solve_datadome_captcha_in_window(
+                    &url,
+                    USER_AGENT,
+                    self.config.proxy_url.as_deref(),
+                )
+                .await
+                {
+                    Ok(cookie) => {
+                        self.sc.set_datadome_cookie(Some(cookie)).await;
+                        if let (Some((track_id, target_liked)), Some(profile)) =
+                            (retry_like, &self.profile)
+                        {
+                            match self.sc.set_track_like(profile.id, track_id, target_liked).await {
+                                Ok(()) => {
+                                    let _ = self.event_tx.send(CoreEvent::Error(
+                                        "♥ CAPTCHA verified! Like synced to your SoundCloud account.".into(),
+                                    ));
+                                }
+                                Err(err) => {
+                                    let _ = self.event_tx.send(CoreEvent::Error(format!(
+                                        "CAPTCHA solved, retry like returned: {err}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = self
+                            .event_tx
+                            .send(CoreEvent::Error(format!("CAPTCHA window: {err}")));
+                    }
+                }
             }
             PlayerCommand::LoginWithWebView => {
                 match login_via_temporary_webview(self.config.proxy_url.as_deref()).await {
@@ -574,48 +611,32 @@ impl CoreController {
         let track_clone = track.clone();
 
         let remote_res = self.sc.set_track_like(profile.id, track_id, target_liked).await;
-        let captcha_blocked = matches!(remote_res, Err(scpulse_sc::ScError::CaptchaBlocked));
 
         match remote_res {
-            Ok(()) | Err(scpulse_sc::ScError::CaptchaBlocked) => {
-                if let Some(q_track) = self.queue.get_mut(self.queue_index) {
-                    q_track.liked = target_liked;
-                }
-                if target_liked {
-                    self.liked_ids.insert(track_id);
-                    let mut liked_copy = track_clone;
-                    liked_copy.liked = true;
-                    self.liked_tracks.insert(0, liked_copy);
-                } else {
-                    self.liked_ids.remove(&track_id);
-                    self.liked_tracks.retain(|t| t.id != track_id);
-                }
-                let _ = self.db.save_liked_tracks(&self.liked_tracks);
-                let _ = self.event_tx.send(CoreEvent::LikeToggled {
+            Ok(()) => {
+                self.apply_local_like_state(
                     track_id,
-                    title: track_title.clone(),
-                    liked: target_liked,
+                    track_title,
+                    track_artist,
+                    track_art,
+                    track_clone,
+                    target_liked,
+                );
+            }
+            Err(scpulse_sc::ScError::CaptchaBlocked(captcha_url)) => {
+                self.apply_local_like_state(
+                    track_id,
+                    track_title,
+                    track_artist,
+                    track_art,
+                    track_clone,
+                    target_liked,
+                );
+                let _ = self.event_tx.send(CoreEvent::CaptchaRequired {
+                    url: captcha_url,
+                    track_id,
+                    target_liked,
                 });
-                let _ = self
-                    .event_tx
-                    .send(CoreEvent::LikesUpdated(self.liked_tracks.clone()));
-
-                if captcha_blocked {
-                    let _ = self.event_tx.send(CoreEvent::Error(
-                        "Saved locally in Likes (SoundCloud blocked remote like with CAPTCHA on this proxy IP)".into(),
-                    ));
-                }
-
-                if self.config.osd_enabled {
-                    let prefix = if target_liked { "♥ Liked" } else { "♡ Unliked" };
-                    let _ = self.event_tx.send(CoreEvent::ShowOsdToast {
-                        title: format!("{prefix}: {track_title}"),
-                        subtitle: track_artist,
-                        artwork_url: track_art,
-                        liked: target_liked,
-                    });
-                }
-                self.emit_snapshot();
             }
             Err(err) => {
                 let _ = self
@@ -623,6 +644,49 @@ impl CoreController {
                     .send(CoreEvent::Error(format!("Failed to toggle like: {err}")));
             }
         }
+    }
+
+    fn apply_local_like_state(
+        &mut self,
+        track_id: u64,
+        track_title: String,
+        track_artist: String,
+        track_art: Option<String>,
+        track_clone: Track,
+        target_liked: bool,
+    ) {
+        if let Some(q_track) = self.queue.get_mut(self.queue_index) {
+            q_track.liked = target_liked;
+        }
+        if target_liked {
+            self.liked_ids.insert(track_id);
+            let mut liked_copy = track_clone;
+            liked_copy.liked = true;
+            self.liked_tracks.insert(0, liked_copy);
+        } else {
+            self.liked_ids.remove(&track_id);
+            self.liked_tracks.retain(|t| t.id != track_id);
+        }
+        let _ = self.db.save_liked_tracks(&self.liked_tracks);
+        let _ = self.event_tx.send(CoreEvent::LikeToggled {
+            track_id,
+            title: track_title.clone(),
+            liked: target_liked,
+        });
+        let _ = self
+            .event_tx
+            .send(CoreEvent::LikesUpdated(self.liked_tracks.clone()));
+
+        if self.config.osd_enabled {
+            let prefix = if target_liked { "♥ Liked" } else { "♡ Unliked" };
+            let _ = self.event_tx.send(CoreEvent::ShowOsdToast {
+                title: format!("{prefix}: {track_title}"),
+                subtitle: track_artist,
+                artwork_url: track_art,
+                liked: target_liked,
+            });
+        }
+        self.emit_snapshot();
     }
 
     async fn sync_account(&mut self) {

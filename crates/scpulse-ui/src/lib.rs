@@ -46,6 +46,7 @@ pub enum Message {
     SetPage(usize),
     EnterGameMode,
     DismissBanner,
+    SolvePendingCaptcha,
 
     // Playback Controls
     PlayActiveListFrom(usize),
@@ -111,6 +112,7 @@ pub struct ScPulseUi {
     manual_token_input: String,
     proxy_input: String,
     status_banner: Option<String>,
+    pending_captcha: Option<(String, u64, bool)>,
 
     snapshot: PlayerSnapshot,
     display_position_ms: u64,
@@ -144,6 +146,7 @@ impl ScPulseUi {
             manual_token_input: String::new(),
             proxy_input,
             status_banner: None,
+            pending_captcha: None,
             snapshot: PlayerSnapshot {
                 volume: initial_vol,
                 ..Default::default()
@@ -258,6 +261,18 @@ impl ScPulseUi {
             }
             Message::DismissBanner => {
                 self.status_banner = None;
+                self.pending_captcha = None;
+                Task::none()
+            }
+            Message::SolvePendingCaptcha => {
+                if let Some((url, track_id, target_liked)) = self.pending_captcha.take() {
+                    self.status_banner =
+                        Some("Opening browser window for you to complete CAPTCHA...".into());
+                    let _ = self.cmd_tx.send(PlayerCommand::SolveCaptcha {
+                        url,
+                        retry_like: Some((track_id, target_liked)),
+                    });
+                }
                 Task::none()
             }
             Message::PlayActiveListFrom(start_index) => {
@@ -432,6 +447,16 @@ impl ScPulseUi {
                 username,
             } => {
                 self.username = if authenticated { username } else { None };
+            }
+            CoreEvent::CaptchaRequired {
+                url,
+                track_id,
+                target_liked,
+            } => {
+                self.pending_captcha = Some((url, track_id, target_liked));
+                self.status_banner = Some(
+                    "Saved locally. SoundCloud asks for CAPTCHA to sync this like:".into(),
+                );
             }
             CoreEvent::Error(err) => {
                 self.status_banner = Some(err);

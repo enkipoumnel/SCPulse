@@ -187,20 +187,30 @@ fn build_center_content(app: &ScPulseUi) -> Element<'_, Message> {
     let mut content = column![].spacing(10).width(Length::Fill).height(Length::Fill);
 
     if let Some(banner) = &app.status_banner {
+        let mut banner_row = row![text(banner).size(13).color(theme::ACCENT_ORANGE), horizontal_space()]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+        if app.pending_captcha.is_some() {
+            banner_row = banner_row.push(
+                button(text("Solve CAPTCHA & Sync Like").size(12))
+                    .on_press(Message::SolvePendingCaptcha)
+                    .padding([5, 12])
+                    .style(theme::primary_button),
+            );
+        }
+
+        banner_row = banner_row.push(
+            button(text("✕").size(12))
+                .on_press(Message::DismissBanner)
+                .style(theme::ghost_icon_button(false)),
+        );
+
         content = content.push(
-            container(
-                row![
-                    text(banner).size(13).color(theme::ACCENT_ORANGE),
-                    horizontal_space(),
-                    button(text("✕").size(12))
-                        .on_press(Message::DismissBanner)
-                        .style(theme::ghost_icon_button(false))
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(theme::card_box),
+            container(banner_row)
+                .padding([8, 12])
+                .width(Length::Fill)
+                .style(theme::card_box),
         );
     }
 
