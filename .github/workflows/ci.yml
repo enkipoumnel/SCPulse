@@ -18,23 +18,17 @@ env:
 jobs:
   test:
     name: Build & Test (Linux)
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Ensure Linux build dependencies (pkg-config, OpenSSL, ALSA)
         run: |
           if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists openssl alsa; then
             echo "Installing missing Linux build dependencies..."
-            if command -v apt-get >/dev/null 2>&1; then
-              sudo -n apt-get update && sudo -n apt-get install -y build-essential pkg-config libssl-dev libasound2-dev
-            elif command -v pacman >/dev/null 2>&1; then
-              sudo -n pacman -S --noconfirm --needed base-devel pkgconf openssl alsa-lib
-            elif command -v dnf >/dev/null 2>&1; then
-              sudo -n dnf install -y gcc pkgconf-pkg-config openssl-devel alsa-lib-devel
-            fi
+            sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev libasound2-dev
           fi
           pkg-config --modversion openssl alsa
 
@@ -52,5 +46,14 @@ jobs:
       - name: Check workspace compilation
         run: cargo check --workspace --all-targets
 
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run workspace unit tests
         run: cargo test --workspace -- --nocapture
+
+
+      - name: Dependency advisories
+        run: |
+          cargo install --locked cargo-audit
+          cargo audit

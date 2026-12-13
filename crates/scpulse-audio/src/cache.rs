@@ -21,20 +21,18 @@ impl AudioDiskCache {
         }
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     /// Checks whether a completed cached audio file exists for `track_id`.
     /// Returns `(file_path, mime_type)` if present.
     pub fn lookup(&self, track_id: u64) -> Option<(PathBuf, &'static str)> {
-        let m4a = self.dir.join(format!("track_{track_id}.m4a"));
-        if m4a.exists() {
-            return Some((m4a, "audio/mp4"));
-        }
-        let mp3 = self.dir.join(format!("track_{track_id}.mp3"));
-        if mp3.exists() {
-            return Some((mp3, "audio/mpeg"));
+        for (ext, mime) in [("m4a", "audio/mp4"), ("mp3", "audio/mpeg")] {
+            let path = self.dir.join(format!("track_{track_id}.{ext}"));
+            if path.exists() {
+                // Refresh mtime so eviction order is least-recently-used, not first-in-first-out
+                if let Ok(file) = fs::File::options().write(true).open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                return Some((path, mime));
+            }
         }
         None
     }
@@ -54,7 +52,10 @@ impl AudioDiskCache {
     /// Finalizes a completed temporary cache file and enforces the max MB LRU budget.
     pub fn commit_temp(&self, tmp_path: &Path, final_path: &Path) {
         if let Err(err) = fs::rename(tmp_path, final_path) {
-            warn!("Could not finalize audio cache file {}: {err}", final_path.display());
+            warn!(
+                "Could not finalize audio cache file {}: {err}",
+                final_path.display()
+            );
             let _ = fs::remove_file(tmp_path);
             return;
         }

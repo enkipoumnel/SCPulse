@@ -3,7 +3,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
@@ -12,7 +12,8 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 use thiserror::Error;
-use tracing::debug;
+use tokio::sync::Notify;
+use tracing::{debug, warn};
 
 #[derive(Debug, Error)]
 pub enum DecodeInitError {
@@ -32,6 +33,7 @@ pub struct SymphoniaStreamSource {
     track_id: u32,
     channels: u16,
     sample_rate: u32,
+    sample_buf: Option<(SignalSpec, SampleBuffer<f32>)>,
     samples: Vec<f32>,
     sample_idx: usize,
     emitted_frames: u64,
@@ -39,6 +41,7 @@ pub struct SymphoniaStreamSource {
     position_ms: Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
     finished_flag: Arc<AtomicBool>,
+    finished_notify: Arc<Notify>,
 }
 
 impl SymphoniaStreamSource {
@@ -49,78 +52,27 @@ impl SymphoniaStreamSource {
         position_ms: Arc<AtomicU64>,
         cancel_flag: Arc<AtomicBool>,
         finished_flag: Arc<AtomicBool>,
+        finished_notify: Arc<Notify>,
     ) -> Result<Self, DecodeInitError>
     where
         R: Read + Send + Sync + 'static,
     {
         let ro_source = ReadOnlySource::new(reader);
         let mss = MediaSourceStream::new(Box::new(ro_source), Default::default());
-
-        let mut hint = Hint::new();
-        let lower_mime = mime_type.to_ascii_lowercase();
-        if lower_mime.contains("audio/mpeg") {
-            hint.mime_type("audio/mpeg");
-            hint.with_extension("mp3");
-        } else if lower_mime.contains("mp4") || lower_mime.contains("aac") {
-            hint.with_extension("m4a");
-        }
-
-        let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions {
-                    enable_gapless: true,
-                    ..Default::default()
-                },
-                &MetadataOptions::default(),
-            )
-            .map_err(|e| DecodeInitError::Probe(e.to_string()))?;
-
-        let format = probed.format;
-        let track = format
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or(DecodeInitError::NoAudioTrack)?;
-
-        let track_id = track.id;
-        let codec_params = track.codec_params.clone();
-        let mut channels = codec_params
-            .channels
-            .map(|c| c.count() as u16)
-            .unwrap_or(2);
-        let mut sample_rate = codec_params.sample_rate.unwrap_or(44_100);
-
-        let decoder = symphonia::default::get_codecs()
-            .make(&codec_params, &DecoderOptions::default())
-            .map_err(|e| DecodeInitError::CodecInit(e.to_string()))?;
-
-        let mut src = Self {
-            format,
-            decoder,
-            track_id,
-            channels,
-            sample_rate,
-            samples: Vec::with_capacity(4096),
-            sample_idx: 0,
-            emitted_frames: 0,
+        Self::from_media_source(
+            mss,
+            mime_type,
+            None,
             base_offset_ms,
             position_ms,
             cancel_flag,
             finished_flag,
-        };
-
-        // Decode first packet immediately to lock in accurate sample_rate & channel count before WASAPI sink attaches
-        if src.decode_next_packet() {
-            channels = src.channels;
-            sample_rate = src.sample_rate;
-        }
-        debug!("Initialized Symphonia stream decoder: {sample_rate} Hz, {channels} ch");
-        Ok(src)
+            finished_notify,
+        )
     }
 
     /// Creates a seekable `SymphoniaStreamSource` from a local cached file and seeks to `start_ms`.
+    #[allow(clippy::too_many_arguments)]
     pub fn try_new_local_file(
         file: std::fs::File,
         mime_type: &str,
@@ -129,9 +81,32 @@ impl SymphoniaStreamSource {
         position_ms: Arc<AtomicU64>,
         cancel_flag: Arc<AtomicBool>,
         finished_flag: Arc<AtomicBool>,
+        finished_notify: Arc<Notify>,
     ) -> Result<Self, DecodeInitError> {
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        Self::from_media_source(
+            mss,
+            mime_type,
+            Some(start_ms),
+            base_offset_ms,
+            position_ms,
+            cancel_flag,
+            finished_flag,
+            finished_notify,
+        )
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn from_media_source(
+        mss: MediaSourceStream,
+        mime_type: &str,
+        seek_ms: Option<u64>,
+        base_offset_ms: Arc<AtomicU64>,
+        position_ms: Arc<AtomicU64>,
+        cancel_flag: Arc<AtomicBool>,
+        finished_flag: Arc<AtomicBool>,
+        finished_notify: Arc<Notify>,
+    ) -> Result<Self, DecodeInitError> {
         let mut hint = Hint::new();
         let lower_mime = mime_type.to_ascii_lowercase();
         if lower_mime.contains("audio/mpeg") {
@@ -162,14 +137,11 @@ impl SymphoniaStreamSource {
 
         let track_id = track.id;
         let codec_params = track.codec_params.clone();
-        let channels = codec_params
-            .channels
-            .map(|c| c.count() as u16)
-            .unwrap_or(2);
+        let channels = codec_params.channels.map(|c| c.count() as u16).unwrap_or(2);
         let sample_rate = codec_params.sample_rate.unwrap_or(44_100);
 
         let mut need_manual_skip = false;
-        if start_ms > 0 {
+        if let Some(start_ms) = seek_ms.filter(|&ms| ms > 0) {
             let secs = start_ms / 1000;
             let frac = (start_ms % 1000) as f64 / 1000.0;
             let seek_res = format.seek(
@@ -197,6 +169,7 @@ impl SymphoniaStreamSource {
             track_id,
             channels,
             sample_rate,
+            sample_buf: None,
             samples: Vec::with_capacity(4096),
             sample_idx: 0,
             emitted_frames: 0,
@@ -204,13 +177,19 @@ impl SymphoniaStreamSource {
             position_ms,
             cancel_flag,
             finished_flag,
+            finished_notify,
         };
 
-        if need_manual_skip {
+        if let (true, Some(start_ms)) = (need_manual_skip, seek_ms) {
             src.skip_initial_ms(start_ms);
         } else {
+            // Decode first packet immediately to lock in accurate sample_rate & channel count
             let _ = src.decode_next_packet();
         }
+        debug!(
+            "Initialized Symphonia stream decoder: {} Hz, {} ch",
+            src.sample_rate, src.channels
+        );
         Ok(src)
     }
 
@@ -236,14 +215,17 @@ impl SymphoniaStreamSource {
                 return;
             }
             let ch = self.channels.max(1) as u64;
+            let sr = self.sample_rate.max(8_000) as u64;
             let pkt_frames = (self.samples.len() as u64) / ch;
-            skipped_frames = skipped_frames.saturating_add(pkt_frames);
-            if ((skipped_frames * 1000) / self.sample_rate.max(8_000) as u64) >= target_ms {
-                let reached_ms = (skipped_frames * 1000) / self.sample_rate.max(8_000) as u64;
-                self.base_offset_ms.store(reached_ms, Ordering::Relaxed);
-                self.position_ms.store(reached_ms, Ordering::Relaxed);
+            let after_pkt_ms = (skipped_frames.saturating_add(pkt_frames) * 1000) / sr;
+            if after_pkt_ms >= target_ms {
+                // Keep this packet so playback starts at `skipped_ms` (its actual start timestamp)
+                let start_ms = (skipped_frames * 1000) / sr;
+                self.base_offset_ms.store(start_ms, Ordering::Relaxed);
+                self.position_ms.store(start_ms, Ordering::Relaxed);
                 return;
             }
+            skipped_frames = skipped_frames.saturating_add(pkt_frames);
             self.samples.clear();
             self.sample_idx = 0;
         }
@@ -264,11 +246,12 @@ impl SymphoniaStreamSource {
                 Err(SymphoniaError::IoError(err))
                     if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    self.finished_flag.store(true, Ordering::Relaxed);
+                    self.mark_finished();
                     return false;
                 }
-                Err(_) => {
-                    self.finished_flag.store(true, Ordering::Relaxed);
+                Err(err) => {
+                    warn!("Audio stream packet read error: {err}");
+                    self.mark_finished();
                     return false;
                 }
             };
@@ -287,13 +270,27 @@ impl SymphoniaStreamSource {
                     self.channels = spec.channels.count() as u16;
                     self.sample_rate = spec.rate;
 
-                    let mut sample_buf = SampleBuffer::<f32>::new(audio_buf.capacity() as u64, spec);
-                    sample_buf.copy_interleaved_ref(audio_buf);
+                    let needed_frames = audio_buf.capacity() as u64;
+                    let needs_realloc = match &self.sample_buf {
+                        Some((prev_spec, prev_buf)) => {
+                            *prev_spec != spec
+                                || prev_buf.capacity()
+                                    < (needed_frames as usize * spec.channels.count())
+                        }
+                        None => true,
+                    };
+                    if needs_realloc {
+                        self.sample_buf =
+                            Some((spec, SampleBuffer::<f32>::new(needed_frames, spec)));
+                    }
 
-                    self.samples.clear();
-                    self.samples.extend_from_slice(sample_buf.samples());
-                    self.sample_idx = 0;
-                    return !self.samples.is_empty();
+                    if let Some((_, sample_buf)) = self.sample_buf.as_mut() {
+                        sample_buf.copy_interleaved_ref(audio_buf);
+                        self.samples.clear();
+                        self.samples.extend_from_slice(sample_buf.samples());
+                        self.sample_idx = 0;
+                        return !self.samples.is_empty();
+                    }
                 }
                 Err(SymphoniaError::DecodeError(_)) => {
                     // Corrupt frame at HLS segment splice boundary: skip cleanly without interrupting playback!
@@ -303,12 +300,18 @@ impl SymphoniaStreamSource {
                     self.decoder.reset();
                     continue;
                 }
-                Err(_) => {
-                    self.finished_flag.store(true, Ordering::Relaxed);
+                Err(err) => {
+                    warn!("Audio stream decode error: {err}");
+                    self.mark_finished();
                     return false;
                 }
             }
         }
+    }
+
+    fn mark_finished(&self) {
+        self.finished_flag.store(true, Ordering::Relaxed);
+        self.finished_notify.notify_one();
     }
 }
 
@@ -327,7 +330,7 @@ impl Iterator for SymphoniaStreamSource {
         let sample = self.samples[self.sample_idx];
         self.sample_idx += 1;
 
-        if self.channels > 0 && (self.sample_idx % (self.channels as usize) == 0) {
+        if self.channels > 0 && self.sample_idx.is_multiple_of(self.channels as usize) {
             self.emitted_frames += 1;
             // Update atomic millisecond counter every ~1024 frames (~23ms) to avoid atomic cache contention
             if (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {

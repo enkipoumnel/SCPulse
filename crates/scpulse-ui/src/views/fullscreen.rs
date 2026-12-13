@@ -1,0 +1,240 @@
+use super::build_lyrics_body;
+use crate::theme;
+use crate::widgets::{self, IconKind};
+use crate::{Message, ScPulseUi};
+use iced::widget::{
+    button, column, container, horizontal_space, row, slider, stack, text, vertical_space,
+};
+use iced::{Alignment, Element, Length};
+use scpulse_core::{format_duration_ms, PlaybackStatus, RepeatMode};
+
+pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
+    let (title, artist, duration_ms, seed, liked, art_handle, real_wf) =
+        match &app.snapshot.current_track {
+            Some(t) => (
+                t.title.clone(),
+                t.artist.clone(),
+                t.duration_ms,
+                t.id,
+                t.liked,
+                app.artwork_cache.get(&t.id),
+                app.waveform_cache.get(&t.id).map(|v| v.as_slice()),
+            ),
+            None => (
+                "Ничего не играет".to_string(),
+                "Выберите трек из вашей медиатеки".to_string(),
+                0,
+                0,
+                false,
+                None,
+                None,
+            ),
+        };
+
+    let active_pos_ms = app
+        .seek_preview_ms
+        .unwrap_or(app.display_position_ms)
+        .min(duration_ms.max(1));
+    let progress = if duration_ms > 0 {
+        (active_pos_ms as f32 / duration_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let is_playing = app.snapshot.status == PlaybackStatus::Playing;
+
+    let top_row = row![
+        button(
+            row![
+                widgets::icon(IconKind::Collapse, 14.0, theme::TEXT_SECONDARY),
+                text("Свернуть").size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleFullscreenPlayer)
+        .padding([7, 12])
+        .style(theme::pill_subtle_button),
+        horizontal_space(),
+        container(text("Трек во весь экран • Live Lyrics").size(11))
+            .padding([5, 12])
+            .style(theme::status_pill_accent),
+    ]
+    .align_y(Alignment::Center);
+
+    let cover = widgets::track_cover(
+        seed,
+        art_handle,
+        Length::Fixed(220.0),
+        Length::Fixed(220.0),
+        22.0,
+    );
+
+    let full_wave_visual = widgets::waveform(
+        seed,
+        real_wf,
+        progress,
+        app.snapshot.current_track.is_some(),
+        is_playing,
+        app.anim_phase,
+        64,
+        48.0,
+    );
+    let full_wave: Element<'_, Message> = if duration_ms > 0 {
+        let scrub = slider(
+            0.0..=(duration_ms as f32),
+            active_pos_ms as f32,
+            Message::SeekDragging,
+        )
+        .on_release(Message::SeekCommit)
+        .step(1000.0_f32)
+        .width(Length::Fill)
+        .height(48.0)
+        .style(theme::transparent_seek_slider);
+        stack![full_wave_visual, scrub].width(Length::Fill).into()
+    } else {
+        full_wave_visual
+    };
+
+    let wave_row = row![
+        text(format_duration_ms(active_pos_ms))
+            .size(12)
+            .wrapping(text::Wrapping::None)
+            .color(theme::TEXT_SECONDARY),
+        full_wave,
+        text(format_duration_ms(duration_ms))
+            .size(12)
+            .wrapping(text::Wrapping::None)
+            .color(theme::TEXT_SECONDARY),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let controls = row![
+        button(widgets::icon(
+            IconKind::Shuffle,
+            15.0,
+            if app.snapshot.shuffle {
+                theme::ACCENT_BRIGHT
+            } else {
+                theme::TEXT_MUTED
+            },
+        ))
+        .on_press(Message::ToggleShuffle)
+        .padding(8)
+        .style(theme::ghost_icon_button(app.snapshot.shuffle)),
+        button(widgets::icon(IconKind::Prev, 17.0, theme::TEXT_PRIMARY))
+            .on_press(Message::Previous)
+            .padding(8)
+            .style(theme::ghost_icon_button(false)),
+        button(
+            container(widgets::icon(
+                if is_playing {
+                    IconKind::Pause
+                } else {
+                    IconKind::Play
+                },
+                18.0,
+                theme::TEXT_ON_ACCENT,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::TogglePlayPause)
+        .width(Length::Fixed(52.0))
+        .height(Length::Fixed(52.0))
+        .padding(0)
+        .style(theme::play_circle_button),
+        button(widgets::icon(IconKind::Next, 17.0, theme::TEXT_PRIMARY))
+            .on_press(Message::Next)
+            .padding(8)
+            .style(theme::ghost_icon_button(false)),
+        button(widgets::icon(
+            IconKind::Repeat,
+            15.0,
+            if app.snapshot.repeat != RepeatMode::Off {
+                theme::ACCENT_BRIGHT
+            } else {
+                theme::TEXT_MUTED
+            },
+        ))
+        .on_press(Message::CycleRepeat)
+        .padding(8)
+        .style(theme::ghost_icon_button(
+            app.snapshot.repeat != RepeatMode::Off,
+        )),
+        button(widgets::icon(
+            if liked {
+                IconKind::HeartFilled
+            } else {
+                IconKind::Heart
+            },
+            15.0,
+            if liked {
+                theme::ACCENT_BRIGHT
+            } else {
+                theme::TEXT_MUTED
+            },
+        ))
+        .on_press(Message::ToggleLikeCurrent)
+        .padding(8)
+        .style(theme::ghost_icon_button(liked)),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center);
+
+    let left_player = column![
+        vertical_space(),
+        cover,
+        column![
+            text(title).size(24).color(theme::TEXT_PRIMARY),
+            text(artist).size(14).color(theme::TEXT_SECONDARY),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center),
+        wave_row,
+        controls,
+        vertical_space(),
+    ]
+    .spacing(16)
+    .align_x(Alignment::Center)
+    .width(Length::FillPortion(5))
+    .height(Length::Fill);
+
+    let right_lyrics = container(
+        column![
+            row![
+                text("Live Lyrics").size(14).color(theme::ACCENT_BRIGHT),
+                horizontal_space(),
+            ],
+            build_lyrics_body(app, true),
+        ]
+        .spacing(14)
+        .height(Length::Fill),
+    )
+    .padding(20)
+    .width(Length::FillPortion(5))
+    .height(Length::Fill)
+    .style(theme::panel_card);
+
+    let body = row![left_player, right_lyrics]
+        .spacing(24)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let fg = column![top_row, body]
+        .spacing(18)
+        .padding(24)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    container(fg)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::hero_gradient_box(seed))
+        .into()
+}
+
+// ── Settings View ────────────────────────────────────────────────────────────

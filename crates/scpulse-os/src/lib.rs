@@ -9,15 +9,8 @@ pub mod smtc;
 #[cfg(windows)]
 pub mod tray;
 
-use scpulse_core::{AppConfig, CoreEvent, PlayerCommand};
+use scpulse_core::{AppConfig, CoreEvent, PlayerCommand, UiWindowCommand};
 use tokio::sync::{broadcast, mpsc};
-
-/// Signals sent from the System Tray to the native `iced` GUI daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UiSignal {
-    OpenOrFocusWindow,
-    ExitApp,
-}
 
 #[cfg(windows)]
 mod platform {
@@ -40,7 +33,7 @@ mod platform {
 
     struct Win32HostState {
         cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
-        ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
+        ui_tx: Option<mpsc::UnboundedSender<UiWindowCommand>>,
         tray: tray::SystemTray,
         osd: Option<osd::OsdToastWindow>,
         smtc: Option<smtc::SmtcBridge>,
@@ -55,10 +48,6 @@ mod platform {
         static HOST_STATE: RefCell<Option<Win32HostState>> = const { RefCell::new(None) };
     }
 
-    fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     /// Handle to cleanly stop all Windows OS integrations (Tray, Hotkeys, SMTC, OSD) on exit.
     pub struct OsIntegrationGuard {
         host_hwnd: usize,
@@ -67,6 +56,7 @@ mod platform {
     impl OsIntegrationGuard {
         pub fn shutdown(&self) {
             if self.host_hwnd != 0 {
+                // SAFETY: Win32 calls on handles owned by this module; see surrounding invariants.
                 unsafe {
                     PostMessageW(self.host_hwnd as HWND, WM_OS_SHUTDOWN, 0, 0);
                 }
@@ -84,19 +74,19 @@ mod platform {
         config: AppConfig,
         cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
         mut event_rx: broadcast::Receiver<CoreEvent>,
-        discord_rx: broadcast::Receiver<CoreEvent>,
-        ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
+        ui_tx: Option<mpsc::UnboundedSender<UiWindowCommand>>,
     ) -> OsIntegrationGuard {
         if config.discord_rpc_enabled {
-            discord::spawn_discord_rpc(discord_rx);
+            discord::spawn_discord_rpc(event_rx.resubscribe());
         }
 
         let pending_events: Arc<Mutex<VecDeque<CoreEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
         let pending_for_thread = pending_events.clone();
         let (hwnd_tx, hwnd_rx) = std::sync::mpsc::sync_channel::<usize>(1);
 
-        std::thread::Builder::new()
+        let spawn_res = std::thread::Builder::new()
             .name("scpulse-win32".into())
+            // SAFETY: Win32 calls on handles owned by this module; see surrounding invariants.
             .spawn(move || unsafe {
                 let hinstance = GetModuleHandleW(null());
                 let class_name = to_wide("SCPulseHostClass");
@@ -159,8 +149,11 @@ mod platform {
                     });
                 });
 
-                info!("Win32 gaming integrations active (Tray + Hotkeys + SMTC + Click-Through OSD)");
+                info!(
+                    "Win32 gaming integrations active (Tray + Hotkeys + SMTC + Click-Through OSD)"
+                );
 
+                // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
                 let mut msg: MSG = std::mem::zeroed();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                     TranslateMessage(&msg);
@@ -177,8 +170,10 @@ mod platform {
                     }
                 });
                 DestroyWindow(hwnd);
-            })
-            .ok();
+            });
+        if let Err(err) = spawn_res {
+            tracing::warn!("Failed to spawn Win32 OS integration thread: {err}");
+        }
 
         let host_hwnd = hwnd_rx.recv().unwrap_or(0);
 
@@ -187,15 +182,27 @@ mod platform {
                 loop {
                     match event_rx.recv().await {
                         Ok(ev) => {
+                            if !matches!(
+                                ev,
+                                CoreEvent::StateChanged(_)
+                                    | CoreEvent::TrackStarted(_)
+                                    | CoreEvent::ShowOsdToast { .. }
+                            ) {
+                                continue;
+                            }
                             if let Ok(mut q) = pending_events.lock() {
                                 q.push_back(ev);
                             }
+                            // SAFETY: `host_hwnd` is a valid HWND created on the Win32 thread;
+                            // `PostMessageW` is thread-safe and returns an error if the window closed.
+                            // SAFETY: Win32 calls on handles owned by this module; see surrounding invariants.
                             unsafe {
                                 PostMessageW(host_hwnd as HWND, WM_CORE_EVENT_WAKE, 0, 0);
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(broadcast::error::RecvError::Closed) => {
+                            // SAFETY: Same valid `host_hwnd`; signals the Win32 message loop to exit.
                             unsafe {
                                 PostMessageW(host_hwnd as HWND, WM_OS_SHUTDOWN, 0, 0);
                             }
@@ -209,6 +216,8 @@ mod platform {
         OsIntegrationGuard { host_hwnd }
     }
 
+    /// # Safety
+    /// Win32 window procedure; only called by the system with valid message parameters.
     unsafe extern "system" fn host_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -240,7 +249,7 @@ mod platform {
                         HOST_STATE.with(|cell| {
                             if let Some(state) = cell.borrow().as_ref() {
                                 if let Some(ui_tx) = &state.ui_tx {
-                                    let _ = ui_tx.send(UiSignal::OpenOrFocusWindow);
+                                    let _ = ui_tx.send(UiWindowCommand::OpenOrFocus);
                                 } else if let Some(osd_win) = &state.osd {
                                     osd_win.show_toast(
                                         state.last_title.clone(),
@@ -261,7 +270,7 @@ mod platform {
                     HOST_STATE.with(|cell| {
                         if let Some(state) = cell.borrow().as_ref() {
                             if let Some(ui_tx) = &state.ui_tx {
-                                let _ = ui_tx.send(UiSignal::OpenOrFocusWindow);
+                                let _ = ui_tx.send(UiWindowCommand::OpenOrFocus);
                             }
                         }
                     });
@@ -274,7 +283,7 @@ mod platform {
                             let _ = state.cmd_tx.send(cmd);
                             if is_quit {
                                 if let Some(ui_tx) = &state.ui_tx {
-                                    let _ = ui_tx.send(UiSignal::ExitApp);
+                                    let _ = ui_tx.send(UiWindowCommand::Exit);
                                 }
                             }
                         }
@@ -309,6 +318,8 @@ mod platform {
         }
     }
 
+    /// # Safety
+    /// Must run on the Win32 host-window thread; `state` must outlive the call.
     unsafe fn handle_core_event_on_win32(state: &mut Win32HostState, ev: CoreEvent) {
         match ev {
             CoreEvent::TrackStarted(track) => {
@@ -361,16 +372,122 @@ mod platform {
     pub fn spawn_os_integrations(
         config: AppConfig,
         _cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
-        _event_rx: broadcast::Receiver<CoreEvent>,
-        discord_rx: broadcast::Receiver<CoreEvent>,
-        _ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
+        event_rx: broadcast::Receiver<CoreEvent>,
+        _ui_tx: Option<mpsc::UnboundedSender<UiWindowCommand>>,
     ) -> OsIntegrationGuard {
         if config.discord_rpc_enabled {
-            discord::spawn_discord_rpc(discord_rx);
+            discord::spawn_discord_rpc(event_rx);
         }
-        info!("Linux OS integration layer active (Discord RPC: {})", config.discord_rpc_enabled);
+        info!(
+            "Linux OS integration layer active (Discord RPC: {})",
+            config.discord_rpc_enabled
+        );
         OsIntegrationGuard
     }
 }
 
 pub use platform::{spawn_os_integrations, OsIntegrationGuard};
+
+/// NUL-terminated UTF-16 buffer for Win32 wide-string APIs.
+#[cfg(windows)]
+pub(crate) fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Validates that an external URL uses an allowed web scheme (`https` or `http`)
+/// and returns its canonicalized string representation.
+pub fn validate_external_url(raw: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| format!("invalid URL: {e}"))?;
+    match parsed.scheme() {
+        "https" | "http" => {
+            if parsed.host_str().is_none() {
+                return Err("URL must include a host".into());
+            }
+            Ok(parsed.into())
+        }
+        other => Err(format!("disallowed URL scheme: {other}")),
+    }
+}
+
+/// Opens a validated `http://` or `https://` URL in the OS default browser.
+/// On Windows, calls Win32 `ShellExecuteW` directly (never `cmd /C start`).
+pub fn open_url_in_system_browser(raw_url: &str) -> Result<(), String> {
+    let safe_url = validate_external_url(raw_url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let url_wide: Vec<u16> = safe_url.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `verb` and `url_wide` are NUL-terminated UTF-16 buffers valid for the duration
+        // of the Win32 `ShellExecuteW` call; all other pointer parameters are null.
+        // SAFETY: Win32 calls on handles owned by this module; see surrounding invariants.
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                verb.as_ptr(),
+                url_wide.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (result as isize) <= 32 {
+            return Err(format!(
+                "ShellExecuteW failed with code {}",
+                result as isize
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&safe_url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("failed to launch system browser: {e}"))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("failed to launch system browser: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validates_http_and_https_urls() {
+        assert_eq!(
+            validate_external_url("https://soundcloud.com/artist/track").unwrap(),
+            "https://soundcloud.com/artist/track"
+        );
+        assert_eq!(
+            validate_external_url("http://127.0.0.1:8080/captcha").unwrap(),
+            "http://127.0.0.1:8080/captcha"
+        );
+    }
+
+    #[test]
+    fn rejects_dangerous_url_schemes_and_invalid_urls() {
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("cmd.exe /c calc").is_err());
+        assert!(validate_external_url("https://").is_err());
+    }
+}

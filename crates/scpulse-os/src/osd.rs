@@ -18,6 +18,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::to_wide;
+
 const OSD_WIDTH: i32 = 328;
 const OSD_HEIGHT: i32 = 72;
 const OSD_MARGIN: i32 = 20;
@@ -34,10 +36,6 @@ thread_local! {
     static OSD_CONTENT: RefCell<OsdContent> = RefCell::new(OsdContent::default());
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 #[inline]
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -52,6 +50,8 @@ pub struct OsdToastWindow {
 }
 
 impl OsdToastWindow {
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns the OSD window; handles must be valid.
     pub unsafe fn create(corner: OsdCorner, duration_ms: u64) -> Option<Self> {
         let hinstance = GetModuleHandleW(null());
         let class_name = to_wide("SCPulseOsdToastClass");
@@ -70,11 +70,8 @@ impl OsdToastWindow {
         };
         RegisterClassW(&wc);
 
-        let ex_style = WS_EX_NOACTIVATE
-            | WS_EX_TRANSPARENT
-            | WS_EX_LAYERED
-            | WS_EX_TOPMOST
-            | WS_EX_TOOLWINDOW;
+        let ex_style =
+            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
 
         let hwnd = CreateWindowExW(
             ex_style,
@@ -111,6 +108,8 @@ impl OsdToastWindow {
         })
     }
 
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns the OSD window; handles must be valid.
     pub unsafe fn show_toast(&self, title: String, subtitle: String, liked: bool) {
         OSD_CONTENT.with(|cell| {
             let mut content = cell.borrow_mut();
@@ -134,12 +133,16 @@ impl OsdToastWindow {
         SetTimer(self.hwnd, OSD_HIDE_TIMER_ID, self.duration_ms, None);
     }
 
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns the OSD window; handles must be valid.
     pub unsafe fn destroy(&self) {
         KillTimer(self.hwnd, OSD_HIDE_TIMER_ID);
         DestroyWindow(self.hwnd);
     }
 }
 
+/// # Safety
+/// Must be called on the Win32 UI thread that owns the OSD window; handles must be valid.
 unsafe fn compute_corner_pos(corner: OsdCorner) -> (i32, i32) {
     let mut work = RECT {
         left: 0,
@@ -163,6 +166,8 @@ unsafe fn compute_corner_pos(corner: OsdCorner) -> (i32, i32) {
     }
 }
 
+/// # Safety
+/// Win32 window procedure; only called by the system with valid message parameters.
 unsafe extern "system" fn osd_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -178,6 +183,7 @@ unsafe extern "system" fn osd_wnd_proc(
             0
         }
         WM_PAINT => {
+            // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
 

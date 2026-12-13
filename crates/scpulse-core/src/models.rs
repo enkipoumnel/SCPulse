@@ -14,25 +14,18 @@ pub struct Transcoding {
     pub mime_type: String,
     pub preset: String,
     pub quality: String,
-    pub is_legacy_transcoding: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     pub id: u64,
-    pub urn: Option<String>,
     pub title: String,
     pub artist: String,
-    pub artist_id: u64,
     pub duration_ms: u64,
     pub artwork_url: Option<String>,
     pub waveform_url: Option<String>,
     pub permalink_url: String,
-    pub genre: Option<String>,
-    pub streamable: bool,
     pub liked: bool,
-    pub playback_count: Option<u64>,
-    pub likes_count: Option<u64>,
     pub track_authorization: Option<String>,
     pub transcodings: Vec<Transcoding>,
 }
@@ -78,7 +71,6 @@ pub struct Playlist {
     pub track_count: u32,
     pub artwork_url: Option<String>,
     pub permalink_url: String,
-    pub is_album: bool,
     pub tracks: Vec<Track>,
 }
 
@@ -87,7 +79,4 @@ pub struct UserProfile {
     pub id: u64,
     pub username: String,
     pub permalink: String,
-    pub avatar_url: Option<String>,
-    pub likes_count: u32,
-    pub playlists_count: u32,
 }

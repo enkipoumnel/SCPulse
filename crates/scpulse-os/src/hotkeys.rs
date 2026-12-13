@@ -73,6 +73,8 @@ pub fn parse_hotkey_spec(spec: &str, allow_repeat: bool) -> Option<ParsedHotkey>
     })
 }
 
+/// # Safety
+/// Must be called on the thread that owns `hwnd`, with a valid window handle.
 /// Registers all configured global gaming hotkeys on the Win32 message-only window (`hwnd`).
 /// Returns the list of successfully registered hotkey IDs so they can be unregistered on exit.
 pub unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &HotkeyConfig) -> Vec<i32> {
@@ -93,7 +95,9 @@ pub unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &HotkeyConfig) -> Vec<i32> {
                 if ok != 0 {
                     registered.push(id);
                 } else {
-                    warn!("Could not register global hotkey '{spec}' (already bound by another app)");
+                    warn!(
+                        "Could not register global hotkey '{spec}' (already bound by another app)"
+                    );
                 }
             }
             None => warn!("Invalid hotkey spec in config: '{spec}'"),
@@ -108,6 +112,8 @@ pub unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &HotkeyConfig) -> Vec<i32> {
     registered
 }
 
+/// # Safety
+/// Must be called on the thread that owns `hwnd`, with a valid window handle.
 pub unsafe fn unregister_all_hotkeys(hwnd: HWND, ids: &[i32]) {
     for &id in ids {
         UnregisterHotKey(hwnd, id);

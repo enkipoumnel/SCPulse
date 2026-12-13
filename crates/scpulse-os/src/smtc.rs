@@ -18,7 +18,7 @@ impl SmtcBridge {
         let config = PlatformConfig {
             dbus_name: "scpulse",
             display_name: "SCPulse",
-            hwnd: Some(hwnd as *mut core::ffi::c_void),
+            hwnd: Some(hwnd),
         };
 
         let mut controls = match MediaControls::new(config) {

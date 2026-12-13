@@ -9,6 +9,7 @@ pub enum OsdCorner {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HotkeyConfig {
     pub play_pause: String,
     pub next_track: String,
@@ -32,6 +33,7 @@ impl Default for HotkeyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     /// Linear UI volume [0.0..=1.0], mapped to perceptual curve in audio engine.
     pub volume: f32,

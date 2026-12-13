@@ -1,6 +1,6 @@
 use crate::cache::AudioDiskCache;
-use crate::decoder::{DecodeInitError, SymphoniaStreamSource};
-use crate::hls::{spawn_ram_stream_reader, CacheRecordTarget};
+use crate::decoder::SymphoniaStreamSource;
+use crate::hls::{spawn_ram_stream_reader, CacheRecordTarget, RamStreamRequest};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink};
 use scpulse_core::StreamProtocol;
@@ -10,15 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tracing::{error, info, warn};
 
 #[derive(Debug, Error)]
 pub enum AudioError {
     #[error("Failed to open Windows WASAPI default output device: {0}")]
     DeviceError(String),
-    #[error("Audio decoder error: {0}")]
-    Decode(#[from] DecodeInitError),
     #[error("Audio engine worker thread disconnected")]
     WorkerDisconnected,
 }
@@ -82,8 +80,8 @@ fn open_output_stream(
 #[derive(Clone)]
 pub struct AudioTelemetry {
     pub position_ms: Arc<AtomicU64>,
-    pub buffered_ms: Arc<AtomicU64>,
     pub track_finished: Arc<AtomicBool>,
+    pub track_finished_notify: Arc<Notify>,
 }
 
 /// Dedicated Windows WASAPI audio playback handle (`OutputStream` lives exclusively on its own OS thread).
@@ -103,13 +101,13 @@ impl AudioEngine {
     ) -> Result<Self, AudioError> {
         let (tx, mut rx) = mpsc::unbounded_channel::<WorkerMsg>();
         let position_ms = Arc::new(AtomicU64::new(0));
-        let buffered_ms = Arc::new(AtomicU64::new(0));
         let track_finished = Arc::new(AtomicBool::new(false));
+        let track_finished_notify = Arc::new(Notify::new());
 
         let telemetry = AudioTelemetry {
             position_ms: position_ms.clone(),
-            buffered_ms: buffered_ms.clone(),
             track_finished: track_finished.clone(),
+            track_finished_notify: track_finished_notify.clone(),
         };
 
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
@@ -117,25 +115,75 @@ impl AudioEngine {
         thread::Builder::new()
             .name("scpulse-wasapi".into())
             .spawn(move || {
-                let (mut _stream, mut stream_handle) =
-                    match open_output_stream(preferred_device.as_deref()) {
-                        Ok(pair) => {
-                            let _ = init_tx.send(Ok(()));
-                            pair
+                struct WorkerState {
+                    _stream: OutputStream,
+                    stream_handle: OutputStreamHandle,
+                    active_sink: Option<Sink>,
+                    active_cancel: Option<Arc<AtomicBool>>,
+                    current_stream: Option<(String, StreamProtocol, String)>,
+                    current_local_file: Option<(PathBuf, String)>,
+                    current_linear_vol: f32,
+                }
+
+                impl WorkerState {
+                    fn stop_active(&mut self) {
+                        if let Some(prev_cancel) = self.active_cancel.take() {
+                            prev_cancel.store(true, Ordering::Relaxed);
                         }
-                        Err(err) => {
-                            let _ = init_tx.send(Err(err));
-                            return;
+                        if let Some(prev_sink) = self.active_sink.take() {
+                            prev_sink.stop();
                         }
-                    };
+                    }
+
+                    fn attach_sink(
+                        &mut self,
+                        source: SymphoniaStreamSource,
+                        cancel_flag: Arc<AtomicBool>,
+                        start_paused: bool,
+                    ) {
+                        match Sink::try_new(&self.stream_handle) {
+                            Ok(sink) => {
+                                sink.set_volume(perceptual_volume(self.current_linear_vol));
+                                sink.append(source);
+                                if start_paused {
+                                    sink.pause();
+                                } else {
+                                    sink.play();
+                                }
+                                self.active_sink = Some(sink);
+                                self.active_cancel = Some(cancel_flag);
+                            }
+                            Err(err) => {
+                                error!("Failed to create WASAPI audio sink: {err}");
+                                cancel_flag.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+
+                let (stream, stream_handle) = match open_output_stream(preferred_device.as_deref())
+                {
+                    Ok(pair) => {
+                        let _ = init_tx.send(Ok(()));
+                        pair
+                    }
+                    Err(err) => {
+                        let _ = init_tx.send(Err(err));
+                        return;
+                    }
+                };
 
                 info!("WASAPI Shared Mode audio thread initialized");
 
-                let mut active_sink: Option<Sink> = None;
-                let mut active_cancel: Option<Arc<AtomicBool>> = None;
-                let mut current_stream: Option<(String, StreamProtocol, String)> = None;
-                let mut current_local_file: Option<(PathBuf, String)> = None;
-                let mut current_linear_vol = initial_volume.clamp(0.0, 1.0);
+                let mut state = WorkerState {
+                    _stream: stream,
+                    stream_handle,
+                    active_sink: None,
+                    active_cancel: None,
+                    current_stream: None,
+                    current_local_file: None,
+                    current_linear_vol: initial_volume.clamp(0.0, 1.0),
+                };
 
                 while let Some(msg) = rx.blocking_recv() {
                     match msg {
@@ -147,17 +195,12 @@ impl AudioEngine {
                             start_ms,
                             record_to_cache,
                         } => {
-                            current_local_file = None;
-                            current_stream = Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
-                            if let Some(prev_cancel) = active_cancel.take() {
-                                prev_cancel.store(true, Ordering::Relaxed);
-                            }
-                            if let Some(prev_sink) = active_sink.take() {
-                                prev_sink.stop();
-                            }
+                            state.current_local_file = None;
+                            state.current_stream =
+                                Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
+                            state.stop_active();
 
                             position_ms.store(start_ms, Ordering::Relaxed);
-                            buffered_ms.store(start_ms, Ordering::Relaxed);
                             track_finished.store(false, Ordering::Relaxed);
 
                             let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -176,14 +219,15 @@ impl AudioEngine {
 
                             let reader = spawn_ram_stream_reader(
                                 &rt_handle,
-                                http.clone(),
-                                stream_url,
-                                protocol,
-                                start_ms,
-                                cancel_flag.clone(),
-                                buffered_ms.clone(),
-                                base_offset_ms.clone(),
-                                cache_target,
+                                RamStreamRequest {
+                                    http: http.clone(),
+                                    stream_url,
+                                    protocol,
+                                    start_ms,
+                                    cancel_flag: cancel_flag.clone(),
+                                    actual_start_ms_out: base_offset_ms.clone(),
+                                    cache_target,
+                                },
                             );
 
                             match SymphoniaStreamSource::try_new(
@@ -193,19 +237,9 @@ impl AudioEngine {
                                 position_ms.clone(),
                                 cancel_flag.clone(),
                                 track_finished.clone(),
+                                track_finished_notify.clone(),
                             ) {
-                                Ok(source) => match Sink::try_new(&stream_handle) {
-                                    Ok(sink) => {
-                                        sink.set_volume(perceptual_volume(current_linear_vol));
-                                        sink.append(source);
-                                        sink.play();
-                                        active_sink = Some(sink);
-                                        active_cancel = Some(cancel_flag);
-                                    }
-                                    Err(err) => {
-                                        error!("Failed to create WASAPI audio sink: {err}");
-                                    }
-                                },
+                                Ok(source) => state.attach_sink(source, cancel_flag, false),
                                 Err(err) => {
                                     error!("Stream decode initialization failed: {err}");
                                     cancel_flag.store(true, Ordering::Relaxed);
@@ -213,17 +247,11 @@ impl AudioEngine {
                             }
                         }
                         WorkerMsg::PlayLocalFile { path, mime_type } => {
-                            current_stream = None;
-                            current_local_file = Some((path.clone(), mime_type.clone()));
-                            if let Some(prev_cancel) = active_cancel.take() {
-                                prev_cancel.store(true, Ordering::Relaxed);
-                            }
-                            if let Some(prev_sink) = active_sink.take() {
-                                prev_sink.stop();
-                            }
+                            state.current_stream = None;
+                            state.current_local_file = Some((path.clone(), mime_type.clone()));
+                            state.stop_active();
 
                             position_ms.store(0, Ordering::Relaxed);
-                            buffered_ms.store(u64::MAX / 2, Ordering::Relaxed);
                             track_finished.store(false, Ordering::Relaxed);
 
                             let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -238,18 +266,14 @@ impl AudioEngine {
                                         position_ms.clone(),
                                         cancel_flag.clone(),
                                         track_finished.clone(),
+                                        track_finished_notify.clone(),
                                     ) {
-                                        Ok(source) => {
-                                            if let Ok(sink) = Sink::try_new(&stream_handle) {
-                                                sink.set_volume(perceptual_volume(current_linear_vol));
-                                                sink.append(source);
-                                                sink.play();
-                                                active_sink = Some(sink);
-                                                active_cancel = Some(cancel_flag);
-                                            }
-                                        }
+                                        Ok(source) => state.attach_sink(source, cancel_flag, false),
                                         Err(err) => {
-                                            error!("Cached file decode failed ({}): {err}", path.display());
+                                            error!(
+                                                "Cached file decode failed ({}): {err}",
+                                                path.display()
+                                            );
                                             let _ = std::fs::remove_file(&path);
                                         }
                                     }
@@ -260,13 +284,11 @@ impl AudioEngine {
                             }
                         }
                         WorkerMsg::SetOutputDevice(device_name) => {
-                            if let Some(prev_sink) = active_sink.take() {
-                                prev_sink.stop();
-                            }
+                            state.stop_active();
                             match open_output_stream(device_name.as_deref()) {
                                 Ok((new_stream, new_handle)) => {
-                                    _stream = new_stream;
-                                    stream_handle = new_handle;
+                                    state._stream = new_stream;
+                                    state.stream_handle = new_handle;
                                     info!(
                                         "Switched WASAPI output device to: {}",
                                         device_name.as_deref().unwrap_or("Default System Device")
@@ -278,17 +300,11 @@ impl AudioEngine {
                             }
                         }
                         WorkerMsg::Seek(target_ms) => {
-                            let was_paused = active_sink.as_ref().is_some_and(|s| s.is_paused());
-                            if let Some((path, mime_type)) = current_local_file.clone() {
-                                if let Some(prev_cancel) = active_cancel.take() {
-                                    prev_cancel.store(true, Ordering::Relaxed);
-                                }
-                                if let Some(prev_sink) = active_sink.take() {
-                                    prev_sink.stop();
-                                }
-
+                            let was_paused =
+                                state.active_sink.as_ref().is_some_and(|s| s.is_paused());
+                            if let Some((path, mime_type)) = state.current_local_file.clone() {
+                                state.stop_active();
                                 position_ms.store(target_ms, Ordering::Relaxed);
-                                buffered_ms.store(u64::MAX / 2, Ordering::Relaxed);
                                 track_finished.store(false, Ordering::Relaxed);
 
                                 let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -302,19 +318,10 @@ impl AudioEngine {
                                         position_ms.clone(),
                                         cancel_flag.clone(),
                                         track_finished.clone(),
+                                        track_finished_notify.clone(),
                                     ) {
                                         Ok(source) => {
-                                            if let Ok(sink) = Sink::try_new(&stream_handle) {
-                                                sink.set_volume(perceptual_volume(current_linear_vol));
-                                                sink.append(source);
-                                                if was_paused {
-                                                    sink.pause();
-                                                } else {
-                                                    sink.play();
-                                                }
-                                                active_sink = Some(sink);
-                                                active_cancel = Some(cancel_flag);
-                                            }
+                                            state.attach_sink(source, cancel_flag, was_paused)
                                         }
                                         Err(err) => {
                                             error!("Local cache seek decode error: {err}");
@@ -323,32 +330,27 @@ impl AudioEngine {
                                     }
                                 }
                             } else if let Some((stream_url, protocol, mime_type)) =
-                                current_stream.clone()
+                                state.current_stream.clone()
                             {
-                                if let Some(prev_cancel) = active_cancel.take() {
-                                    prev_cancel.store(true, Ordering::Relaxed);
-                                }
-                                if let Some(prev_sink) = active_sink.take() {
-                                    prev_sink.stop();
-                                }
-
+                                state.stop_active();
                                 position_ms.store(target_ms, Ordering::Relaxed);
-                                buffered_ms.store(target_ms, Ordering::Relaxed);
                                 track_finished.store(false, Ordering::Relaxed);
 
                                 let cancel_flag = Arc::new(AtomicBool::new(false));
                                 let base_offset_ms = Arc::new(AtomicU64::new(target_ms));
-                                let is_progressive = matches!(protocol, StreamProtocol::Progressive);
+                                let is_progressive =
+                                    matches!(protocol, StreamProtocol::Progressive);
                                 let reader = spawn_ram_stream_reader(
                                     &rt_handle,
-                                    http.clone(),
-                                    stream_url,
-                                    protocol,
-                                    target_ms,
-                                    cancel_flag.clone(),
-                                    buffered_ms.clone(),
-                                    base_offset_ms.clone(),
-                                    None,
+                                    RamStreamRequest {
+                                        http: http.clone(),
+                                        stream_url,
+                                        protocol,
+                                        start_ms: target_ms,
+                                        cancel_flag: cancel_flag.clone(),
+                                        actual_start_ms_out: base_offset_ms.clone(),
+                                        cache_target: None,
+                                    },
                                 );
 
                                 match SymphoniaStreamSource::try_new(
@@ -358,22 +360,13 @@ impl AudioEngine {
                                     position_ms.clone(),
                                     cancel_flag.clone(),
                                     track_finished.clone(),
+                                    track_finished_notify.clone(),
                                 ) {
                                     Ok(mut source) => {
                                         if is_progressive && target_ms > 0 {
                                             source.skip_initial_ms(target_ms);
                                         }
-                                        if let Ok(sink) = Sink::try_new(&stream_handle) {
-                                            sink.set_volume(perceptual_volume(current_linear_vol));
-                                            sink.append(source);
-                                            if was_paused {
-                                                sink.pause();
-                                            } else {
-                                                sink.play();
-                                            }
-                                            active_sink = Some(sink);
-                                            active_cancel = Some(cancel_flag);
-                                        }
+                                        state.attach_sink(source, cancel_flag, was_paused);
                                     }
                                     Err(err) => {
                                         error!("Seek decode error: {err}");
@@ -383,39 +376,28 @@ impl AudioEngine {
                             }
                         }
                         WorkerMsg::Pause => {
-                            if let Some(sink) = &active_sink {
+                            if let Some(sink) = &state.active_sink {
                                 sink.pause();
                             }
                         }
                         WorkerMsg::Resume => {
-                            if let Some(sink) = &active_sink {
+                            if let Some(sink) = &state.active_sink {
                                 sink.play();
                             }
                         }
                         WorkerMsg::Stop => {
-                            if let Some(prev_cancel) = active_cancel.take() {
-                                prev_cancel.store(true, Ordering::Relaxed);
-                            }
-                            if let Some(prev_sink) = active_sink.take() {
-                                prev_sink.stop();
-                            }
+                            state.stop_active();
                             position_ms.store(0, Ordering::Relaxed);
-                            buffered_ms.store(0, Ordering::Relaxed);
                             track_finished.store(false, Ordering::Relaxed);
                         }
                         WorkerMsg::SetVolume(vol) => {
-                            current_linear_vol = vol.clamp(0.0, 1.0);
-                            if let Some(sink) = &active_sink {
-                                sink.set_volume(perceptual_volume(current_linear_vol));
+                            state.current_linear_vol = vol.clamp(0.0, 1.0);
+                            if let Some(sink) = &state.active_sink {
+                                sink.set_volume(perceptual_volume(state.current_linear_vol));
                             }
                         }
                         WorkerMsg::Shutdown => {
-                            if let Some(prev_cancel) = active_cancel.take() {
-                                prev_cancel.store(true, Ordering::Relaxed);
-                            }
-                            if let Some(prev_sink) = active_sink.take() {
-                                prev_sink.stop();
-                            }
+                            state.stop_active();
                             break;
                         }
                     }

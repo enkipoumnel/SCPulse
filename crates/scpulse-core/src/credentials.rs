@@ -1,7 +1,5 @@
 use anyhow::{Context, Result};
 #[cfg(not(windows))]
-use directories::ProjectDirs;
-#[cfg(not(windows))]
 use std::path::PathBuf;
 use tracing::warn;
 
@@ -17,11 +15,9 @@ pub struct CredentialStore;
 
 #[cfg(not(windows))]
 fn token_file_path() -> Option<PathBuf> {
-    if let Some(proj) = ProjectDirs::from("io", "SCPulse", "SCPulse") {
-        return Some(proj.data_local_dir().join("oauth_token"));
-    }
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".local/share/scpulse/oauth_token"))
+    crate::app_data_dir()
+        .ok()
+        .map(|dir| dir.join("oauth_token"))
 }
 
 impl CredentialStore {
@@ -46,11 +42,28 @@ impl CredentialStore {
                 std::fs::create_dir_all(parent)
                     .context("Failed to create SCPulse data directory")?;
             }
-            std::fs::write(&path, trimmed).context("Failed to persist SoundCloud OAuth token")?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                use std::io::Write;
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .context("Failed to create SoundCloud OAuth token file")?;
+                // Tighten permissions in case the file already existed with broader mode
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .context("Failed to restrict OAuth token file permissions to 0600")?;
+                file.write_all(trimmed.as_bytes())
+                    .context("Failed to persist SoundCloud OAuth token")?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&path, trimmed)
+                    .context("Failed to persist SoundCloud OAuth token")?;
             }
             Ok(())
         }
@@ -91,7 +104,10 @@ impl CredentialStore {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
                 Err(err) => {
-                    warn!("Could not read saved OAuth token ({}): {err}", path.display());
+                    warn!(
+                        "Could not read saved OAuth token ({}): {err}",
+                        path.display()
+                    );
                     None
                 }
             }
@@ -105,7 +121,9 @@ impl CredentialStore {
                 .context("Failed to initialize Windows Credential Manager entry")?;
             match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(err) => Err(err).context("Failed to delete OAuth token from Credential Manager"),
+                Err(err) => {
+                    Err(err).context("Failed to delete OAuth token from Credential Manager")
+                }
             }
         }
 

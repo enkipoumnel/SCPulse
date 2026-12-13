@@ -25,11 +25,9 @@ pub const MENU_LIKE: usize = 2004;
 pub const MENU_SYNC: usize = 2005;
 pub const MENU_QUIT: usize = 2006;
 
-const TRAY_UID: u32 = 1;
+use crate::to_wide;
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+const TRAY_UID: u32 = 1;
 
 /// Native Windows System Tray icon & context menu (zero extra GUI/WebView dependencies).
 pub struct SystemTray {
@@ -38,8 +36,11 @@ pub struct SystemTray {
 }
 
 impl SystemTray {
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
     pub unsafe fn create(hwnd: HWND) -> Self {
         let hicon = create_scpulse_icon();
+        // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = hwnd;
@@ -53,7 +54,10 @@ impl SystemTray {
         Self { hwnd, hicon }
     }
 
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
     pub unsafe fn update_tooltip(&self, text: &str) {
+        // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = self.hwnd;
@@ -63,6 +67,8 @@ impl SystemTray {
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
     pub unsafe fn show_context_menu(&self, now_playing_label: &str) {
         let hmenu = CreatePopupMenu();
         if hmenu.is_null() {
@@ -107,7 +113,10 @@ impl SystemTray {
         DestroyMenu(hmenu);
     }
 
+    /// # Safety
+    /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
     pub unsafe fn destroy(&self) {
+        // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = self.hwnd;
@@ -138,9 +147,12 @@ fn write_tip(dest: &mut [u16; 128], text: &str) {
     }
 }
 
+/// # Safety
+/// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
 /// Programmatically draws a crisp 32x32 SoundCloud-orange circle with white equalizer bars (no external .ico file needed).
 unsafe fn create_scpulse_icon() -> HICON {
-    const SIZE: i32 = 32;
+    const SIZE: i32 = scpulse_core::icon::ICON_SIZE as i32;
+    // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = SIZE;
@@ -164,32 +176,12 @@ unsafe fn create_scpulse_icon() -> HICON {
     }
 
     let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (SIZE * SIZE) as usize);
-    let cx = 15.5f32;
-    let cy = 15.5f32;
-    let radius = 14.5f32;
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = (x as f32) - cx;
-            let dy = (y as f32) - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-
-            // BGRA packed as u32 (little-endian: 0xAA_RR_GG_BB)
-            let pixel = if dist <= radius {
-                // Draw 3 crisp white pulse bars inside the orange badge
-                let in_bar_1 = (9..=11).contains(&x) && (13..=22).contains(&y);
-                let in_bar_2 = (14..=17).contains(&x) && (8..=22).contains(&y);
-                let in_bar_3 = (20..=22).contains(&x) && (12..=22).contains(&y);
-                if in_bar_1 || in_bar_2 || in_bar_3 {
-                    0xFF_FF_FF_FFu32
-                } else {
-                    0xFF_FF_55_00u32 // SoundCloud Orange #FF5500
-                }
-            } else {
-                0x00_00_00_00u32
-            };
-            pixels[(y * SIZE + x) as usize] = pixel;
-        }
+    for (dst, px) in pixels
+        .iter_mut()
+        .zip(scpulse_core::icon::icon_rgba().chunks_exact(4))
+    {
+        // RGBA -> packed BGRA u32 (little-endian: 0xAA_RR_GG_BB)
+        *dst = u32::from_be_bytes([px[3], px[0], px[1], px[2]]);
     }
 
     let hbm_mask = CreateBitmap(SIZE, SIZE, 1, 1, std::ptr::null());

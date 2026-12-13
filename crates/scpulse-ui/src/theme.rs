@@ -11,13 +11,13 @@ pub const BG_SURFACE_ELEVATED: Color = Color::from_rgb(33.0 / 255.0, 27.0 / 255.
 pub const BG_SURFACE_ACTIVE: Color = Color::from_rgb(44.0 / 255.0, 34.0 / 255.0, 66.0 / 255.0);
 pub const BG_PLAYER_BAR: Color = Color::from_rgb(20.0 / 255.0, 16.0 / 255.0, 31.0 / 255.0);
 
-pub const ACCENT: Color = Color::from_rgb(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0);
-pub const ACCENT_BRIGHT: Color = Color::from_rgb(212.0 / 255.0, 184.0 / 255.0, 255.0 / 255.0);
-pub const ACCENT_SOFT: Color = Color::from_rgb(228.0 / 255.0, 215.0 / 255.0, 255.0 / 255.0);
-pub const ACCENT_HOVER: Color = Color::from_rgb(196.0 / 255.0, 158.0 / 255.0, 255.0 / 255.0);
+pub const ACCENT: Color = Color::from_rgb(181.0 / 255.0, 137.0 / 255.0, 1.0);
+pub const ACCENT_BRIGHT: Color = Color::from_rgb(212.0 / 255.0, 184.0 / 255.0, 1.0);
+pub const ACCENT_SOFT: Color = Color::from_rgb(228.0 / 255.0, 215.0 / 255.0, 1.0);
+pub const ACCENT_HOVER: Color = Color::from_rgb(196.0 / 255.0, 158.0 / 255.0, 1.0);
 pub const ACCENT_PRESSED: Color = Color::from_rgb(155.0 / 255.0, 107.0 / 255.0, 242.0 / 255.0);
-pub const ACCENT_PILL_BG: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.16);
-pub const ACCENT_GLOW_BG: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.24);
+pub const ACCENT_PILL_BG: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.16);
+pub const ACCENT_GLOW_BG: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.24);
 
 pub const TEXT_PRIMARY: Color = Color::from_rgb(246.0 / 255.0, 243.0 / 255.0, 252.0 / 255.0);
 pub const TEXT_SECONDARY: Color = Color::from_rgb(206.0 / 255.0, 198.0 / 255.0, 224.0 / 255.0);
@@ -26,11 +26,12 @@ pub const TEXT_DIM: Color = Color::from_rgb(139.0 / 255.0, 128.0 / 255.0, 166.0 
 pub const TEXT_ON_ACCENT: Color = Color::from_rgb(19.0 / 255.0, 14.0 / 255.0, 31.0 / 255.0);
 
 pub const BORDER_SUBTLE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.075);
-pub const BORDER_CARD: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.18);
-pub const BORDER_ACCENT: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.50);
+pub const BORDER_CARD: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.18);
+pub const BORDER_ACCENT: Color = Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.50);
 
 pub const STATUS_GREEN: Color = Color::from_rgb(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0);
-pub const STATUS_GREEN_BG: Color = Color::from_rgba(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0, 0.14);
+pub const STATUS_GREEN_BG: Color =
+    Color::from_rgba(74.0 / 255.0, 222.0 / 255.0, 128.0 / 255.0, 0.14);
 pub const STATUS_AMBER: Color = Color::from_rgb(251.0 / 255.0, 191.0 / 255.0, 36.0 / 255.0);
 
 // ── Container Styles (Zero Shadow for tiny-skia correctness) ─────────────────
@@ -499,7 +500,7 @@ pub fn nav_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::St
 pub fn track_row_button(is_playing: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let bg = if is_playing {
-            Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.12)
+            Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.12)
         } else if matches!(status, button::Status::Hovered) {
             Color::from_rgba(1.0, 1.0, 1.0, 0.045)
         } else {
@@ -557,7 +558,11 @@ pub fn ghost_icon_button(active: bool) -> impl Fn(&Theme, button::Status) -> but
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active { ACCENT_BRIGHT } else { TEXT_SECONDARY },
+            text_color: if active {
+                ACCENT_BRIGHT
+            } else {
+                TEXT_SECONDARY
+            },
             border: Border {
                 radius: 999.0.into(),
                 ..Default::default()
@@ -717,7 +722,7 @@ pub fn accent_toggler(_theme: &Theme, status: toggler::Status) -> toggler::Style
 pub fn dark_scrollable(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let scroller_color = match status {
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => ACCENT,
-        _ => Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 255.0 / 255.0, 0.24),
+        _ => Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.24),
     };
     let rail = scrollable::Rail {
         background: Some(Background::Color(Color::TRANSPARENT)),

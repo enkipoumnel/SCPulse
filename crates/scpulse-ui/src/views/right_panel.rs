@@ -1,0 +1,445 @@
+use super::{tip, truncate_str};
+use crate::theme;
+use crate::widgets::{self, IconKind};
+use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
+use iced::widget::{
+    button, column, container, horizontal_space, row, scrollable, slider, stack, text,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length};
+use scpulse_core::lyrics::LyricsState;
+use scpulse_core::{format_duration_ms, PlaybackStatus};
+
+pub(super) fn build_right_panel(app: &ScPulseUi) -> Element<'_, Message> {
+    let now_playing_card = build_now_playing_card(app);
+    let middle_card = build_queue_or_lyrics_card(app);
+    let sources_card = build_sources_card(app);
+
+    column![now_playing_card, middle_card, sources_card]
+        .spacing(10)
+        .width(Length::Fixed(304.0))
+        .height(Length::Fill)
+        .into()
+}
+
+pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
+    let (title, artist, duration_ms, seed, art_handle, real_wf) = match &app.snapshot.current_track
+    {
+        Some(t) => (
+            truncate_str(&t.title, 26),
+            truncate_str(&t.artist, 26),
+            t.duration_ms,
+            t.id,
+            app.artwork_cache.get(&t.id),
+            app.waveform_cache.get(&t.id).map(|v| v.as_slice()),
+        ),
+        None => (
+            "Ничего не играет".to_string(),
+            "Выберите трек из ленты".to_string(),
+            0,
+            101,
+            None,
+            None,
+        ),
+    };
+
+    let active_pos_ms = app
+        .seek_preview_ms
+        .unwrap_or(app.display_position_ms)
+        .min(duration_ms.max(1));
+    let progress = if duration_ms > 0 {
+        (active_pos_ms as f32 / duration_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let is_playing = app.snapshot.status == PlaybackStatus::Playing;
+
+    let mut top_row = row![
+        text("Сейчас играет").size(11).color(theme::TEXT_MUTED),
+        horizontal_space(),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    if app.snapshot.current_track.is_some() {
+        top_row = top_row.push(tip(
+            button(widgets::icon(
+                IconKind::ExternalLink,
+                13.0,
+                theme::TEXT_SECONDARY,
+            ))
+            .on_press(Message::OpenCurrentInBrowser)
+            .padding(4)
+            .style(theme::ghost_icon_button(false)),
+            "Открыть на SoundCloud",
+        ));
+    }
+
+    top_row = top_row.push(tip(
+        button(widgets::icon(IconKind::Expand, 13.0, theme::TEXT_SECONDARY))
+            .on_press(Message::ToggleFullscreenPlayer)
+            .padding(4)
+            .style(theme::ghost_icon_button(false)),
+        "Трек во весь экран",
+    ));
+
+    let cover = widgets::track_cover(
+        seed,
+        art_handle,
+        Length::Fixed(116.0),
+        Length::Fixed(116.0),
+        16.0,
+    );
+
+    let wave_visual = widgets::waveform(
+        seed,
+        real_wf,
+        progress,
+        app.snapshot.current_track.is_some(),
+        is_playing,
+        app.anim_phase,
+        42,
+        26.0,
+    );
+    let interactive_wave: Element<'_, Message> = if duration_ms > 0 {
+        let scrub = slider(
+            0.0..=(duration_ms as f32),
+            active_pos_ms as f32,
+            Message::SeekDragging,
+        )
+        .on_release(Message::SeekCommit)
+        .step(1000.0_f32)
+        .width(Length::Fill)
+        .height(26.0)
+        .style(theme::transparent_seek_slider);
+        stack![wave_visual, scrub].width(Length::Fill).into()
+    } else {
+        wave_visual
+    };
+
+    let wave_row = row![
+        text(format_duration_ms(active_pos_ms))
+            .size(10)
+            .wrapping(text::Wrapping::None)
+            .color(theme::TEXT_MUTED),
+        interactive_wave,
+        text(format_duration_ms(duration_ms))
+            .size(10)
+            .wrapping(text::Wrapping::None)
+            .color(theme::TEXT_MUTED),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let card_fg = column![
+        top_row,
+        cover,
+        column![
+            text(title).size(15).color(theme::TEXT_PRIMARY),
+            text(artist).size(12).color(theme::TEXT_MUTED),
+        ]
+        .spacing(2)
+        .align_x(Alignment::Center),
+        wave_row,
+    ]
+    .spacing(10)
+    .align_x(Alignment::Center)
+    .padding(14)
+    .width(Length::Fill);
+
+    container(card_fg)
+        .width(Length::Fill)
+        .style(theme::panel_card)
+        .into()
+}
+
+pub(super) fn build_queue_or_lyrics_card(app: &ScPulseUi) -> Element<'_, Message> {
+    let queue_active = app.right_panel_mode == RightPanelMode::Queue;
+    let lyrics_active = app.right_panel_mode == RightPanelMode::Lyrics;
+
+    let mut tab_bar = row![
+        button(text(format!("Очередь ({})", app.active_queue.len())).size(12))
+            .on_press(Message::SetRightPanelMode(RightPanelMode::Queue))
+            .padding([5, 10])
+            .style(theme::nav_button(queue_active)),
+        button(text("Live Lyrics").size(12))
+            .on_press(Message::SetRightPanelMode(RightPanelMode::Lyrics))
+            .padding([5, 10])
+            .style(theme::nav_button(lyrics_active)),
+        horizontal_space(),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if lyrics_active {
+        tab_bar = tab_bar.push(
+            container(text("LIVE").size(9))
+                .padding([3, 7])
+                .style(theme::status_pill_accent),
+        );
+    }
+
+    let body: Element<'_, Message> = match app.right_panel_mode {
+        RightPanelMode::Queue => build_queue_list(app),
+        RightPanelMode::Lyrics => build_lyrics_body(app, false),
+    };
+
+    container(column![tab_bar, body].spacing(10).height(Length::Fill))
+        .padding(14)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::panel_card)
+        .into()
+}
+
+pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
+    let mut list = column![].spacing(4).width(Length::Fill);
+    let current_id = app.snapshot.current_track.as_ref().map(|t| t.id);
+
+    if app.active_queue.is_empty() {
+        list = list.push(
+            text("Очередь пуста. Запустите любой трек.")
+                .size(12)
+                .color(theme::TEXT_MUTED),
+        );
+    } else {
+        let start_idx = app
+            .snapshot
+            .queue_index
+            .min(app.active_queue.len().saturating_sub(1));
+        for (offset, track) in app.active_queue[start_idx..].iter().take(15).enumerate() {
+            let actual_idx = start_idx + offset;
+            let is_current = current_id == Some(track.id);
+            let cover = widgets::track_cover(
+                track.id,
+                app.artwork_cache.get(&track.id),
+                Length::Fixed(32.0),
+                Length::Fixed(32.0),
+                7.0,
+            );
+
+            let row_item = row![
+                cover,
+                column![
+                    text(truncate_str(&track.title, 21))
+                        .size(12)
+                        .color(if is_current {
+                            theme::ACCENT_BRIGHT
+                        } else {
+                            theme::TEXT_PRIMARY
+                        }),
+                    text(truncate_str(&track.artist, 21))
+                        .size(10)
+                        .color(theme::TEXT_MUTED),
+                ]
+                .spacing(1)
+                .width(Length::Fill),
+                text(track.duration_formatted())
+                    .size(10)
+                    .color(theme::TEXT_DIM),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            list = list.push(
+                button(row_item)
+                    .on_press(Message::PlayQueueAt(actual_idx))
+                    .width(Length::Fill)
+                    .padding([5, 6])
+                    .style(theme::queue_row_button(is_current)),
+            );
+        }
+    }
+
+    scrollable(list)
+        .height(Length::Fill)
+        .style(theme::dark_scrollable)
+        .into()
+}
+
+pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Message> {
+    let active_size = if large { 20.0 } else { 14.0 };
+    let normal_size = if large { 15.0 } else { 12.0 };
+    let pos_ms = app.seek_preview_ms.unwrap_or(app.display_position_ms);
+
+    match &app.lyrics_state {
+        LyricsState::Idle => container(
+            text("Запустите трек, чтобы увидеть Live Lyrics.")
+                .size(normal_size)
+                .color(theme::TEXT_MUTED),
+        )
+        .padding([12, 4])
+        .into(),
+        LyricsState::Loading => container(
+            text("Ищем текст песни...")
+                .size(normal_size)
+                .color(theme::ACCENT_BRIGHT),
+        )
+        .padding([12, 4])
+        .into(),
+        LyricsState::NotFound => container(
+            text("Текст для этого трека не найден в LRCLIB.")
+                .size(normal_size)
+                .color(theme::TEXT_MUTED),
+        )
+        .padding([12, 4])
+        .into(),
+        LyricsState::Plain(lines) => {
+            let mut col = column![].spacing(8).width(Length::Fill);
+            for line in lines {
+                col = col.push(text(line).size(normal_size).color(theme::TEXT_SECONDARY));
+            }
+            scrollable(col)
+                .height(Length::Fill)
+                .style(theme::dark_scrollable)
+                .into()
+        }
+        LyricsState::Synced(lines) => {
+            let active_idx = lines
+                .iter()
+                .rposition(|l| l.time_ms <= pos_ms + 300)
+                .unwrap_or(0);
+
+            // Show a focused rolling window around the active lyric line (matches the reference!)
+            let window_before = if large { 4 } else { 3 };
+            let window_after = if large { 6 } else { 5 };
+            let start = active_idx.saturating_sub(window_before);
+            let end = (active_idx + window_after + 1).min(lines.len());
+
+            let mut col = column![]
+                .spacing(if large { 12 } else { 8 })
+                .width(Length::Fill);
+            for (idx, line) in lines.iter().enumerate().take(end).skip(start) {
+                let is_active = idx == active_idx;
+                let line_color = if is_active {
+                    theme::ACCENT_BRIGHT
+                } else if idx < active_idx {
+                    theme::TEXT_DIM
+                } else {
+                    theme::TEXT_MUTED
+                };
+
+                let item: Element<'_, Message> = if is_active {
+                    row![
+                        container(horizontal_space())
+                            .width(Length::Fixed(3.0))
+                            .height(Length::Fixed(if large { 24.0 } else { 18.0 }))
+                            .style(|_| container::Style {
+                                background: Some(Background::Color(theme::ACCENT)),
+                                border: Border {
+                                    radius: 999.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        text(&line.text).size(active_size).color(line_color),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                    .into()
+                } else {
+                    text(&line.text).size(normal_size).color(line_color).into()
+                };
+
+                col = col.push(
+                    button(item)
+                        .on_press(Message::SeekToMs(line.time_ms))
+                        .width(Length::Fill)
+                        .padding([3, 4])
+                        .style(|_, status| button::Style {
+                            background: if matches!(status, button::Status::Hovered) {
+                                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)))
+                            } else {
+                                None
+                            },
+                            border: Border {
+                                radius: 8.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                );
+            }
+
+            scrollable(col)
+                .height(Length::Fill)
+                .style(theme::dark_scrollable)
+                .into()
+        }
+    }
+}
+
+pub(super) fn build_sources_card(app: &ScPulseUi) -> Element<'_, Message> {
+    let sc_badge = if app.username.is_some() {
+        container(text("Подключено").size(10))
+            .padding([3, 8])
+            .style(theme::status_pill_connected)
+    } else {
+        container(text("Не подключен").size(10))
+            .padding([3, 8])
+            .style(theme::status_pill_muted)
+    };
+
+    let cache_mb = (app.cache_size_bytes as f64) / (1024.0 * 1024.0);
+    let cache_badge = container(text(format!("{cache_mb:.1} МБ")).size(10))
+        .padding([3, 8])
+        .style(if app.config.offline_cache_enabled {
+            theme::status_pill_accent
+        } else {
+            theme::status_pill_muted
+        });
+
+    let rpc_badge = container(
+        text(if app.config.discord_rpc_enabled {
+            "Активен"
+        } else {
+            "Выкл"
+        })
+        .size(10),
+    )
+    .padding([3, 8])
+    .style(if app.config.discord_rpc_enabled {
+        theme::status_pill_connected
+    } else {
+        theme::status_pill_muted
+    });
+
+    container(
+        column![
+            row![
+                text("Статус").size(13).color(theme::TEXT_PRIMARY),
+                horizontal_space(),
+                button(widgets::icon(IconKind::Settings, 14.0, theme::TEXT_MUTED))
+                    .on_press(Message::SelectTab(ActiveTab::Settings))
+                    .padding(4)
+                    .style(theme::ghost_icon_button(false)),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                text("SoundCloud").size(12).color(theme::TEXT_SECONDARY),
+                horizontal_space(),
+                sc_badge,
+            ]
+            .align_y(Alignment::Center),
+            row![
+                text("Zero-Ping Кэш").size(12).color(theme::TEXT_SECONDARY),
+                horizontal_space(),
+                cache_badge,
+            ]
+            .align_y(Alignment::Center),
+            row![
+                text("Discord RPC").size(12).color(theme::TEXT_SECONDARY),
+                horizontal_space(),
+                rpc_badge,
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(theme::panel_card)
+    .into()
+}
+
+// ── Fullscreen Track View («Трек во весь экран» + Live Lyrics) ───────────────

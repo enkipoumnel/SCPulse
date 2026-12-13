@@ -3298,7 +3298,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7ceb6607dd738c99bc8cb28eff249b7cd5c8ec88b9db96c0608c1480d140fb1"
 dependencies = [
  "cpal",
- "symphonia",
 ]
 
 [[package]]
@@ -3500,11 +3499,11 @@ name = "scpulse-os"
 version = "0.1.0"
 dependencies = [
  "scpulse-core",
- "serde",
  "serde_json",
  "souvlaki",
  "tokio",
  "tracing",
+ "url",
  "windows-sys 0.60.2",
 ]
 
@@ -3512,8 +3511,10 @@ dependencies = [
 name = "scpulse-sc"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "reqwest",
  "scpulse-core",
+ "scpulse-os",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3528,13 +3529,10 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "iced",
- "reqwest",
  "scpulse-core",
- "serde",
- "serde_json",
+ "scpulse-sc",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]

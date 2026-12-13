@@ -1,5 +1,6 @@
-pub mod api_types;
-pub mod client;
+mod api_types;
+mod client;
+pub mod media;
 pub mod webview_auth;
 
 pub use client::{ResolvedResource, ResolvedStream, ScError, SoundCloudClient, USER_AGENT};

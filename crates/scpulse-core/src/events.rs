@@ -1,14 +1,21 @@
+use crate::config::AppConfig;
 use crate::models::{Playlist, Track, UserProfile};
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Window lifecycle commands from the System Tray into the `iced` GUI daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiWindowCommand {
+    OpenOrFocus,
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepeatMode {
     Off,
     All,
     One,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackStatus {
     Stopped,
     Buffering,
@@ -16,16 +23,14 @@ pub enum PlaybackStatus {
     Paused,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct PlayerSnapshot {
     pub status: PlaybackStatus,
     pub current_track: Option<Track>,
     pub position_ms: u64,
-    pub buffered_ms: u64,
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: RepeatMode,
-    pub queue_len: usize,
     pub queue_index: usize,
 }
 
@@ -35,11 +40,9 @@ impl Default for PlayerSnapshot {
             status: PlaybackStatus::Stopped,
             current_track: None,
             position_ms: 0,
-            buffered_ms: 0,
             volume: 0.70,
             shuffle: false,
             repeat: RepeatMode::Off,
-            queue_len: 0,
             queue_index: 0,
         }
     }
@@ -47,7 +50,6 @@ impl Default for PlayerSnapshot {
 
 #[derive(Debug, Clone)]
 pub enum PlayerCommand {
-    PlayTrack(Box<Track>),
     PlayQueue {
         tracks: Vec<Track>,
         start_index: usize,
@@ -77,13 +79,15 @@ pub enum PlayerCommand {
     ResolveUrl(String),
     SetOutputDevice(Option<String>),
     SetAutostart(bool),
+    UpdateConfig(Box<AppConfig>),
+    OpenExternalUrl(String),
     ClearAudioCache,
     Shutdown,
 }
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
-    StateChanged(PlayerSnapshot),
+    StateChanged(Box<PlayerSnapshot>),
     TrackStarted(Box<Track>),
     AccountSynced(UserProfile),
     LikesUpdated(Vec<Track>),
@@ -105,7 +109,6 @@ pub enum CoreEvent {
     ShowOsdToast {
         title: String,
         subtitle: String,
-        artwork_url: Option<String>,
         liked: bool,
     },
     CaptchaRequired {
@@ -113,6 +116,13 @@ pub enum CoreEvent {
         track_id: u64,
         target_liked: bool,
     },
+    QueueUpdated(Vec<Track>),
     AudioCacheSizeUpdated(u64),
+    ConfigUpdated(Box<AppConfig>),
+    SyncFinished {
+        ok: bool,
+    },
+    AuthExpired,
+    Notice(String),
     Error(String),
 }

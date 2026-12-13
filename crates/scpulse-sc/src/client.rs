@@ -184,8 +184,12 @@ impl SoundCloudClient {
 
             let mut req = self.http.get(&full_url);
             if include_oauth {
-                if let Some(token) = self.oauth_token.read().await.as_ref() {
-                    req = req.header(header::AUTHORIZATION, format!("OAuth {token}"));
+                if is_soundcloud_api_url(&full_url) {
+                    if let Some(token) = self.oauth_token.read().await.as_ref() {
+                        req = req.header(header::AUTHORIZATION, format!("OAuth {token}"));
+                    }
+                } else {
+                    warn!("Refusing to send OAuth header to non-SoundCloud URL: {full_url}");
                 }
             }
 
@@ -195,8 +199,13 @@ impl SoundCloudClient {
             if (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN)
                 && attempt == 0
             {
-                warn!("SoundCloud API returned {status}; refreshing client_id and retrying once...");
-                let _ = self.refresh_client_id().await?;
+                warn!(
+                    "SoundCloud API returned {status}; refreshing client_id and retrying once..."
+                );
+                if let Err(err) = self.refresh_client_id().await {
+                    warn!("Failed to refresh client_id after HTTP {status}: {err}");
+                    return Err(ScError::Unauthorized(status.as_u16()));
+                }
                 continue;
             }
 
@@ -233,7 +242,11 @@ impl SoundCloudClient {
     }
 
     /// Fetches the user's Liked Tracks (`GET /users/{id}/track_likes`), following cursor pagination up to `max_tracks`.
-    pub async fn get_liked_tracks(&self, user_id: u64, max_tracks: usize) -> Result<Vec<Track>, ScError> {
+    pub async fn get_liked_tracks(
+        &self,
+        user_id: u64,
+        max_tracks: usize,
+    ) -> Result<Vec<Track>, ScError> {
         let mut next_url = Some(format!(
             "{SC_API_V2}/users/{user_id}/track_likes?limit=200&linked_partitioning=1"
         ));
@@ -268,26 +281,49 @@ impl SoundCloudClient {
 
         let mut playlists = Vec::new();
         let mut seen_ids = HashSet::new();
+        let mut own_err: Option<ScError> = None;
+        let mut liked_err: Option<ScError> = None;
 
-        if let Ok(own_page) = self.api_get_json::<PaginatedResponse<RawPlaylist>>(&own_url).await {
-            for raw_pl in own_page.collection {
-                if seen_ids.insert(raw_pl.id) {
-                    playlists.push(raw_pl.into_playlist());
-                }
-            }
-        }
-
-        if let Ok(liked_page) = self
-            .api_get_json::<PaginatedResponse<LikePlaylistItem>>(&liked_url)
+        match self
+            .api_get_json::<PaginatedResponse<RawPlaylist>>(&own_url)
             .await
         {
-            for item in liked_page.collection {
-                if let Some(raw_pl) = item.playlist {
+            Ok(own_page) => {
+                for raw_pl in own_page.collection {
                     if seen_ids.insert(raw_pl.id) {
                         playlists.push(raw_pl.into_playlist());
                     }
                 }
             }
+            Err(ScError::Unauthorized(code)) => return Err(ScError::Unauthorized(code)),
+            Err(err) => {
+                warn!("Failed to fetch user-created playlists: {err}");
+                own_err = Some(err);
+            }
+        }
+
+        match self
+            .api_get_json::<PaginatedResponse<LikePlaylistItem>>(&liked_url)
+            .await
+        {
+            Ok(liked_page) => {
+                for item in liked_page.collection {
+                    if let Some(raw_pl) = item.playlist {
+                        if seen_ids.insert(raw_pl.id) {
+                            playlists.push(raw_pl.into_playlist());
+                        }
+                    }
+                }
+            }
+            Err(ScError::Unauthorized(code)) => return Err(ScError::Unauthorized(code)),
+            Err(err) => {
+                warn!("Failed to fetch liked playlists/albums: {err}");
+                liked_err = Some(err);
+            }
+        }
+
+        if let (Some(err), Some(_)) = (own_err, liked_err) {
+            return Err(err);
         }
 
         Ok(playlists)
@@ -356,7 +392,8 @@ impl SoundCloudClient {
     /// Searches SoundCloud tracks (`GET /search/tracks`).
     pub async fn search_tracks(&self, query: &str, limit: usize) -> Result<Vec<Track>, ScError> {
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let url = format!("{SC_API_V2}/search/tracks?q={encoded}&limit={limit}&linked_partitioning=1");
+        let url =
+            format!("{SC_API_V2}/search/tracks?q={encoded}&limit={limit}&linked_partitioning=1");
         let page: PaginatedResponse<RawTrack> = self.api_get_json(&url).await?;
         Ok(page
             .collection
@@ -367,8 +404,13 @@ impl SoundCloudClient {
     }
 
     /// Fetches related tracks for endless SoundCloud Track Station autoplay (`GET /tracks/{id}/related`).
-    pub async fn get_track_station(&self, track_id: u64, limit: usize) -> Result<Vec<Track>, ScError> {
-        let url = format!("{SC_API_V2}/tracks/{track_id}/related?limit={limit}&linked_partitioning=1");
+    pub async fn get_track_station(
+        &self,
+        track_id: u64,
+        limit: usize,
+    ) -> Result<Vec<Track>, ScError> {
+        let url =
+            format!("{SC_API_V2}/tracks/{track_id}/related?limit={limit}&linked_partitioning=1");
         let page: PaginatedResponse<RawTrack> = self.api_get_json(&url).await?;
         Ok(page
             .collection
@@ -380,14 +422,12 @@ impl SoundCloudClient {
 
     /// Resolves a direct `https://soundcloud.com/...` track or playlist link (`GET /resolve`).
     pub async fn resolve_url(&self, sc_url: &str) -> Result<ResolvedResource, ScError> {
-        let encoded: String = url::form_urlencoded::byte_serialize(sc_url.trim().as_bytes()).collect();
+        let encoded: String =
+            url::form_urlencoded::byte_serialize(sc_url.trim().as_bytes()).collect();
         let url = format!("{SC_API_V2}/resolve?url={encoded}");
         let val: serde_json::Value = self.api_get_json(&url).await?;
 
-        let kind = val
-            .get("kind")
-            .and_then(|k| k.as_str())
-            .unwrap_or_default();
+        let kind = val.get("kind").and_then(|k| k.as_str()).unwrap_or_default();
         match kind {
             "track" => {
                 let raw: RawTrack = serde_json::from_value(val)
@@ -410,7 +450,12 @@ impl SoundCloudClient {
     /// Likes or unlikes a track on the authenticated user's SoundCloud account.
     /// Uses SoundCloud's official public API (`api.soundcloud.com/likes/tracks/{urn}`) first,
     /// falling back to `api-v2.soundcloud.com` only if the public endpoint rejects the token.
-    pub async fn set_track_like(&self, user_id: u64, track_id: u64, liked: bool) -> Result<(), ScError> {
+    pub async fn set_track_like(
+        &self,
+        user_id: u64,
+        track_id: u64,
+        liked: bool,
+    ) -> Result<(), ScError> {
         let token = self
             .oauth_token
             .read()
@@ -437,14 +482,14 @@ impl SoundCloudClient {
                 );
                 return Ok(());
             }
-            debug!("Official api.soundcloud.com like returned HTTP {status}; falling back to api-v2");
+            debug!(
+                "Official api.soundcloud.com like returned HTTP {status}; falling back to api-v2"
+            );
         }
 
         // 2) Fallback: api-v2 endpoint
         let cid = self.ensure_client_id().await?;
-        let url = format!(
-            "{SC_API_V2}/users/{user_id}/track_likes/{track_id}?client_id={cid}"
-        );
+        let url = format!("{SC_API_V2}/users/{user_id}/track_likes/{track_id}?client_id={cid}");
 
         let mut req = if liked {
             self.http.put(&url)
@@ -470,11 +515,13 @@ impl SoundCloudClient {
             }
             let body = resp.text().await.unwrap_or_default();
             if status == 403 && body.contains("captcha-delivery.com") {
-                let captcha_url = serde_json::from_str::<serde_json::Value>(&body)
+                if let Some((captcha_url, _)) = serde_json::from_str::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()))
-                    .unwrap_or_else(|| "https://soundcloud.com".to_string());
-                return Err(ScError::CaptchaBlocked(captcha_url));
+                    .and_then(|raw| crate::webview_auth::validate_captcha_url(&raw))
+                {
+                    return Err(ScError::CaptchaBlocked(captcha_url));
+                }
             }
             return Err(ScError::ApiStatus { status, body });
         }
@@ -491,7 +538,10 @@ impl SoundCloudClient {
             | Err(ScError::Unauthorized(_))
             | Err(ScError::NoCompatibleStream(_)) => {
                 // Cached track_authorization or transcoding URL may have expired; fetch fresh track once
-                debug!("Refreshing track {} metadata before retrying stream resolve...", track.id);
+                debug!(
+                    "Refreshing track {} metadata before retrying stream resolve...",
+                    track.id
+                );
                 let fresh = self.get_track(track.id).await?;
                 self.try_resolve_from_track(&fresh).await
             }
@@ -513,12 +563,14 @@ impl SoundCloudClient {
             }
 
             // Try public client_id + track_authorization first for non-HQ public streams (avoids OAuth 429 buckets),
-            // or OAuth first for HQ (Go+) streams.
-            let try_oauth_first = transcoding.quality == "hq" || self.has_oauth_token().await;
+            // or OAuth first for HQ (Go+) streams when authenticated.
+            let try_oauth_first =
+                should_try_oauth_first(&transcoding.quality, self.has_oauth_token().await);
             let primary = if try_oauth_first {
                 self.api_get_json::<StreamUrlResponse>(&req_url).await
             } else {
-                self.api_get_json_public::<StreamUrlResponse>(&req_url).await
+                self.api_get_json_public::<StreamUrlResponse>(&req_url)
+                    .await
             };
 
             match primary {
@@ -532,7 +584,10 @@ impl SoundCloudClient {
                 Err(ScError::ApiStatus { status: 429, .. }) if try_oauth_first => {
                     warn!("Transcoding returned HTTP 429 with OAuth; retrying with public client_id...");
                     tokio::time::sleep(Duration::from_millis(350)).await;
-                    match self.api_get_json_public::<StreamUrlResponse>(&req_url).await {
+                    match self
+                        .api_get_json_public::<StreamUrlResponse>(&req_url)
+                        .await
+                    {
                         Ok(resolved) => {
                             return Ok(ResolvedStream {
                                 url: resolved.url,
@@ -558,7 +613,8 @@ impl SoundCloudClient {
 pub fn ranked_transcodings(transcodings: &[Transcoding]) -> Vec<&Transcoding> {
     let score = |t: &Transcoding| -> i32 {
         let mime = t.mime_type.to_ascii_lowercase();
-        let is_mp3 = mime.contains("audio/mpeg") && !mime.contains("mpegurl") || t.preset.starts_with("mp3");
+        let is_mp3 =
+            mime.contains("audio/mpeg") && !mime.contains("mpegurl") || t.preset.starts_with("mp3");
         let is_aac = mime.contains("mp4a") || mime.contains("aac") || t.preset.starts_with("aac");
 
         if !is_mp3 && !is_aac {
@@ -586,12 +642,8 @@ pub fn ranked_transcodings(transcodings: &[Transcoding]) -> Vec<&Transcoding> {
         .map(|t| (t, score(t)))
         .filter(|(_, s)| *s >= 0)
         .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
     ranked.into_iter().map(|(t, _)| t).collect()
-}
-
-pub fn select_best_transcoding(transcodings: &[Transcoding]) -> Option<&Transcoding> {
-    ranked_transcodings(transcodings).into_iter().next()
 }
 
 fn append_query_param(base_url: &str, key: &str, val: &str) -> String {
@@ -610,7 +662,9 @@ pub(crate) fn extract_sndcdn_script_urls(html: &str) -> Vec<String> {
 
     while let Some(start) = rest.find(needle) {
         let after = &rest[start..];
-        if let Some(end) = after.find(|c: char| c == '"' || c == '\'' || c.is_whitespace() || c == '>') {
+        if let Some(end) =
+            after.find(|c: char| c == '"' || c == '\'' || c.is_whitespace() || c == '>')
+        {
             let candidate = &after[..end];
             if candidate.ends_with(".js") {
                 urls.push(candidate.to_string());
@@ -643,6 +697,21 @@ pub(crate) fn extract_client_id_from_js(js: &str) -> Option<String> {
     None
 }
 
+fn is_soundcloud_api_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && matches!(
+            parsed.host_str(),
+            Some("api-v2.soundcloud.com" | "api.soundcloud.com")
+        )
+}
+
+fn should_try_oauth_first(quality: &str, has_oauth_token: bool) -> bool {
+    quality == "hq" && has_oauth_token
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,7 +728,8 @@ mod tests {
         assert_eq!(scripts.len(), 2);
         assert!(scripts[1].ends_with("49-def456.js"));
 
-        let sample_js = r#"window.__sc={env:"prod",client_id:"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6",version:1};"#;
+        let sample_js =
+            r#"window.__sc={env:"prod",client_id:"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6",version:1};"#;
         assert_eq!(
             extract_client_id_from_js(sample_js).as_deref(),
             Some("a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6")
@@ -675,7 +745,6 @@ mod tests {
                 mime_type: "audio/ogg; codecs=\"opus\"".into(),
                 preset: "opus_0_0".into(),
                 quality: "sq".into(),
-                is_legacy_transcoding: false,
             },
             Transcoding {
                 url: "https://api/mp3_hls".into(),
@@ -683,10 +752,47 @@ mod tests {
                 mime_type: "audio/mpeg".into(),
                 preset: "mp3_0_1".into(),
                 quality: "sq".into(),
-                is_legacy_transcoding: false,
             },
         ];
-        let chosen = select_best_transcoding(&list).unwrap();
+        let chosen = ranked_transcodings(&list).into_iter().next().unwrap();
         assert_eq!(chosen.url, "https://api/mp3_hls");
+    }
+
+    #[test]
+    fn oauth_header_allowed_only_for_https_soundcloud_api_hosts() {
+        assert!(is_soundcloud_api_url("https://api-v2.soundcloud.com/me"));
+        assert!(is_soundcloud_api_url("https://api.soundcloud.com/tracks/1"));
+        assert!(!is_soundcloud_api_url("http://api-v2.soundcloud.com/me"));
+        assert!(!is_soundcloud_api_url(
+            "https://evil.example/api-v2.soundcloud.com"
+        ));
+        assert!(!is_soundcloud_api_url(
+            "https://api-v2.soundcloud.com.evil.example/me"
+        ));
+    }
+
+    #[test]
+    fn try_oauth_first_only_for_hq_when_authenticated() {
+        assert!(should_try_oauth_first("hq", true));
+        assert!(!should_try_oauth_first("hq", false));
+        assert!(!should_try_oauth_first("sq", true));
+        assert!(!should_try_oauth_first("sq", false));
+    }
+
+    #[test]
+    fn captcha_url_validation_accepts_only_https_captcha_delivery() {
+        assert!(crate::webview_auth::validate_captcha_url(
+            "https://geo.captcha-delivery.com/captcha/?t=1"
+        )
+        .is_some());
+        assert!(crate::webview_auth::validate_captcha_url(
+            "http://geo.captcha-delivery.com/captcha/"
+        )
+        .is_none());
+        assert!(crate::webview_auth::validate_captcha_url("https://soundcloud.com").is_none());
+        assert!(crate::webview_auth::validate_captcha_url(
+            "https://captcha-delivery.com.evil.example/"
+        )
+        .is_none());
     }
 }

@@ -31,13 +31,7 @@ fn main() {
     for tool in ["llvm-windres", "x86_64-w64-mingw32-windres", "windres"] {
         if let Ok(status) = Command::new(tool)
             .current_dir(&out_dir)
-            .args([
-                "scpulse.rc",
-                "-O",
-                "coff",
-                "-o",
-                "scpulse_icon.o",
-            ])
+            .args(["scpulse.rc", "-O", "coff", "-o", "scpulse_icon.o"])
             .status()
         {
             if status.success() && obj_path.exists() {
@@ -47,6 +41,8 @@ fn main() {
         }
     }
 }
+
+include!("../scpulse-core/src/icon.rs");
 
 fn generate_32x32_ico() -> Vec<u8> {
     const W: usize = 32;
@@ -86,28 +82,12 @@ fn generate_32x32_ico() -> Vec<u8> {
     out.extend_from_slice(&0u32.to_le_bytes()); // clr used
     out.extend_from_slice(&0u32.to_le_bytes()); // clr important
 
-    // XOR bitmap: bottom-up BGRA pixels
-    let cx = 15.5f32;
-    let cy = 15.5f32;
-    let radius = 14.5f32;
-
+    // XOR bitmap: bottom-up BGRA pixels from the shared RGBA badge
+    let rgba = icon_rgba();
     for y in (0..H).rev() {
         for x in 0..W {
-            let dx = (x as f32) - cx;
-            let dy = (y as f32) - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= radius {
-                let in_bar_1 = (9..=11).contains(&x) && (13..=22).contains(&y);
-                let in_bar_2 = (14..=17).contains(&x) && (8..=22).contains(&y);
-                let in_bar_3 = (20..=22).contains(&x) && (12..=22).contains(&y);
-                if in_bar_1 || in_bar_2 || in_bar_3 {
-                    out.extend_from_slice(&[255, 255, 255, 255]); // White BGRA
-                } else {
-                    out.extend_from_slice(&[0, 85, 255, 255]); // SoundCloud Orange #FF5500 in BGRA
-                }
-            } else {
-                out.extend_from_slice(&[0, 0, 0, 0]);
-            }
+            let i = (y * ICON_SIZE + x) * 4;
+            out.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
         }
     }
 

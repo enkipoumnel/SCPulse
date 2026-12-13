@@ -88,6 +88,17 @@ pub struct CacheRecordTarget {
     pub final_path: PathBuf,
 }
 
+/// Parameters for spawning an in-memory bounded audio stream prefetch task.
+pub struct RamStreamRequest {
+    pub http: reqwest::Client,
+    pub stream_url: String,
+    pub protocol: StreamProtocol,
+    pub start_ms: u64,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub actual_start_ms_out: Arc<AtomicU64>,
+    pub cache_target: Option<CacheRecordTarget>,
+}
+
 /// Spawns a bounded RAM prefetcher (~4 HLS segments = ~640 KB max in RAM) and returns a synchronous
 /// `std::io::Read` stream suitable for Symphonia's `ReadOnlySource`.
 ///
@@ -95,15 +106,17 @@ pub struct CacheRecordTarget {
 /// recorded to a temp file and atomically committed on completion for 0-ping offline replay.
 pub fn spawn_ram_stream_reader(
     rt_handle: &tokio::runtime::Handle,
-    http: reqwest::Client,
-    stream_url: String,
-    protocol: StreamProtocol,
-    start_ms: u64,
-    cancel_flag: Arc<AtomicBool>,
-    buffered_ms: Arc<AtomicU64>,
-    actual_start_ms_out: Arc<AtomicU64>,
-    cache_target: Option<CacheRecordTarget>,
+    req: RamStreamRequest,
 ) -> RamChannelReader {
+    let RamStreamRequest {
+        http,
+        stream_url,
+        protocol,
+        start_ms,
+        cancel_flag,
+        actual_start_ms_out,
+        cache_target,
+    } = req;
     let capacity = match protocol {
         StreamProtocol::Hls => 4,
         _ => 12,
@@ -121,7 +134,6 @@ pub fn spawn_ram_stream_reader(
                     start_ms,
                     &tx,
                     &task_cancel,
-                    &buffered_ms,
                     &actual_start_ms_out,
                     active_cache,
                 )
@@ -149,13 +161,13 @@ pub fn spawn_ram_stream_reader(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prefetch_hls_segments(
     http: &reqwest::Client,
     m3u8_url: &str,
     start_ms: u64,
     tx: &mpsc::Sender<Result<Bytes, String>>,
     cancel_flag: &AtomicBool,
-    buffered_ms: &AtomicU64,
     actual_start_ms_out: &AtomicU64,
     cache_target: Option<CacheRecordTarget>,
 ) -> Result<(), String> {
@@ -173,18 +185,7 @@ async fn prefetch_hls_segments(
     let playlist = parse_m3u8_playlist(&m3u8_text, m3u8_url);
 
     // Find segment index matching `start_ms` for instant HLS seeking
-    let mut start_idx = 0usize;
-    let mut elapsed_ms = 0u64;
-    if start_ms > 0 {
-        for (idx, seg) in playlist.segments.iter().enumerate() {
-            if elapsed_ms + seg.duration_ms > start_ms {
-                start_idx = idx;
-                break;
-            }
-            elapsed_ms = elapsed_ms.saturating_add(seg.duration_ms);
-            start_idx = idx;
-        }
-    }
+    let (start_idx, elapsed_ms) = find_hls_seek_segment(&playlist.segments, start_ms);
     actual_start_ms_out.store(elapsed_ms, Ordering::Relaxed);
 
     debug!(
@@ -195,64 +196,146 @@ async fn prefetch_hls_segments(
         elapsed_ms
     );
 
-    let mut cache_file = match &cache_target {
-        Some(target) => tokio::fs::File::create(&target.tmp_path).await.ok(),
-        None => None,
-    };
+    let mut cache_writer = TempCacheWriter::create(cache_target).await;
 
     if let Some(init_url) = &playlist.init_segment_url {
         if cancel_flag.load(Ordering::Relaxed) {
-            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
-        let init_bytes = fetch_segment_with_retry(http, init_url).await?;
-        if let Some(f) = cache_file.as_mut() {
-            let _ = f.write_all(&init_bytes).await;
+        let init_bytes = fetch_segment_with_retry(http, init_url, cancel_flag).await?;
+        if let Some(writer) = cache_writer.as_mut() {
+            writer.write(&init_bytes).await;
         }
         if tx.send(Ok(init_bytes)).await.is_err() {
-            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
     }
 
-    let mut total_buffered_ms = elapsed_ms;
     for seg in playlist.segments.iter().skip(start_idx) {
         if cancel_flag.load(Ordering::Relaxed) {
-            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
-        let data = fetch_segment_with_retry(http, &seg.url).await?;
-        if let Some(f) = cache_file.as_mut() {
-            let _ = f.write_all(&data).await;
+        let data = fetch_segment_with_retry(http, &seg.url, cancel_flag).await?;
+        if let Some(writer) = cache_writer.as_mut() {
+            writer.write(&data).await;
         }
-        total_buffered_ms = total_buffered_ms.saturating_add(seg.duration_ms);
-        buffered_ms.store(total_buffered_ms, Ordering::Relaxed);
 
         // Backpressures automatically when 4 segments are queued in RAM!
         if tx.send(Ok(data)).await.is_err() {
-            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
     }
 
-    if let (Some(mut f), Some(target)) = (cache_file, cache_target) {
-        let _ = f.flush().await;
-        drop(f);
-        target.cache.commit_temp(&target.tmp_path, &target.final_path);
+    if let Some(writer) = cache_writer {
+        writer.commit().await;
     }
 
     Ok(())
 }
 
-fn cleanup_temp_cache(target: &Option<CacheRecordTarget>) {
-    if let Some(t) = target {
-        let _ = std::fs::remove_file(&t.tmp_path);
+/// RAII writer for offline audio cache temp files.
+/// Closes the file handle before removing `.tmp` (required on Windows),
+/// cleans up automatically on early return/error/cancellation,
+/// and refuses to commit if any write or flush failed.
+struct TempCacheWriter {
+    file: Option<tokio::fs::File>,
+    target: CacheRecordTarget,
+    write_failed: bool,
+    committed: bool,
+}
+
+impl TempCacheWriter {
+    async fn create(target: Option<CacheRecordTarget>) -> Option<Self> {
+        let target = target?;
+        match tokio::fs::File::create(&target.tmp_path).await {
+            Ok(file) => Some(Self {
+                file: Some(file),
+                target,
+                write_failed: false,
+                committed: false,
+            }),
+            Err(err) => {
+                warn!(
+                    "Failed to create temp audio cache file {}: {err}",
+                    target.tmp_path.display()
+                );
+                None
+            }
+        }
+    }
+
+    async fn write(&mut self, data: &[u8]) {
+        if self.write_failed {
+            return;
+        }
+        if let Some(file) = self.file.as_mut() {
+            if let Err(err) = file.write_all(data).await {
+                warn!(
+                    "Failed to write temp audio cache file {}: {err}",
+                    self.target.tmp_path.display()
+                );
+                self.write_failed = true;
+                self.file = None;
+            }
+        }
+    }
+
+    async fn commit(mut self) {
+        if self.write_failed {
+            return;
+        }
+        if let Some(mut file) = self.file.take() {
+            if let Err(err) = file.flush().await {
+                warn!(
+                    "Failed to flush temp audio cache file {}: {err}",
+                    self.target.tmp_path.display()
+                );
+                self.write_failed = true;
+                return;
+            }
+            drop(file);
+            self.target
+                .cache
+                .commit_temp(&self.target.tmp_path, &self.target.final_path);
+            self.committed = true;
+        }
     }
 }
 
-async fn fetch_segment_with_retry(http: &reqwest::Client, url: &str) -> Result<Bytes, String> {
+impl Drop for TempCacheWriter {
+    fn drop(&mut self) {
+        if !self.committed {
+            // Explicitly close file handle before unlinking (Windows sharing violation otherwise)
+            self.file.take();
+            let _ = std::fs::remove_file(&self.target.tmp_path);
+        }
+    }
+}
+
+fn find_hls_seek_segment(segments: &[HlsSegment], start_ms: u64) -> (usize, u64) {
+    if start_ms == 0 || segments.is_empty() {
+        return (0, 0);
+    }
+    let mut elapsed_ms = 0u64;
+    for (idx, seg) in segments.iter().enumerate() {
+        if elapsed_ms.saturating_add(seg.duration_ms) > start_ms || idx + 1 == segments.len() {
+            return (idx, elapsed_ms);
+        }
+        elapsed_ms = elapsed_ms.saturating_add(seg.duration_ms);
+    }
+    (0, 0)
+}
+
+async fn fetch_segment_with_retry(
+    http: &reqwest::Client,
+    url: &str,
+    cancel_flag: &AtomicBool,
+) -> Result<Bytes, String> {
     let mut last_err = String::new();
     for attempt in 0..3 {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("Segment download cancelled".to_string());
+        }
         match http.get(url).send().await {
             Ok(resp) => match resp.error_for_status() {
                 Ok(ok_resp) => match ok_resp.bytes().await {
@@ -264,10 +347,21 @@ async fn fetch_segment_with_retry(http: &reqwest::Client, url: &str) -> Result<B
             Err(e) => last_err = e.to_string(),
         }
         if attempt < 2 {
-            tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await;
+            let backoff_ms = 250 * (attempt + 1);
+            let mut waited = 0u64;
+            while waited < backoff_ms {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("Segment download cancelled".to_string());
+                }
+                let step = (backoff_ms - waited).min(50);
+                tokio::time::sleep(std::time::Duration::from_millis(step)).await;
+                waited += step;
+            }
         }
     }
-    Err(format!("Segment download failed after 3 attempts: {last_err}"))
+    Err(format!(
+        "Segment download failed after 3 attempts: {last_err}"
+    ))
 }
 
 async fn prefetch_progressive(
@@ -285,33 +379,26 @@ async fn prefetch_progressive(
         .error_for_status()
         .map_err(|e| e.to_string())?;
 
-    let mut cache_file = match &cache_target {
-        Some(target) => tokio::fs::File::create(&target.tmp_path).await.ok(),
-        None => None,
-    };
+    let mut cache_writer = TempCacheWriter::create(cache_target).await;
 
     let mut byte_stream = resp.bytes_stream();
     while let Some(item) = byte_stream.next().await {
         if cancel_flag.load(Ordering::Relaxed) {
-            cleanup_temp_cache(&cache_target);
             return Ok(());
         }
         let chunk = item.map_err(|e| e.to_string())?;
         if !chunk.is_empty() {
-            if let Some(f) = cache_file.as_mut() {
-                let _ = f.write_all(&chunk).await;
+            if let Some(writer) = cache_writer.as_mut() {
+                writer.write(&chunk).await;
             }
             if tx.send(Ok(chunk)).await.is_err() {
-                cleanup_temp_cache(&cache_target);
                 return Ok(());
             }
         }
     }
 
-    if let (Some(mut f), Some(target)) = (cache_file, cache_target) {
-        let _ = f.flush().await;
-        drop(f);
-        target.cache.commit_temp(&target.tmp_path, &target.final_path);
+    if let Some(writer) = cache_writer {
+        writer.commit().await;
     }
     Ok(())
 }
@@ -337,7 +424,7 @@ impl Read for RamChannelReader {
                     self.offset = 0;
                 }
                 Some(Err(err_msg)) => {
-                    return Err(io::Error::new(io::ErrorKind::Other, err_msg));
+                    return Err(io::Error::other(err_msg));
                 }
                 None => {
                     // Clean EOF
@@ -385,5 +472,64 @@ seg1.m4s
             parsed.segments[1].url,
             "https://cf-hls-media.sndcdn.com/seg1.m4s"
         );
+    }
+
+    #[tokio::test]
+    async fn temp_cache_writer_removes_tmp_on_drop_without_commit() {
+        let dir = std::env::temp_dir().join(format!(
+            "scpulse-hls-drop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let cache = AudioDiskCache::new(&dir, 10);
+        let (tmp_path, final_path) = cache.paths_for_recording(42, "audio/mpeg");
+        {
+            let mut writer = TempCacheWriter::create(Some(CacheRecordTarget {
+                cache: cache.clone(),
+                tmp_path: tmp_path.clone(),
+                final_path: final_path.clone(),
+            }))
+            .await
+            .expect("temp file created");
+            writer.write(b"partial-audio").await;
+            assert!(tmp_path.exists());
+        }
+        assert!(!tmp_path.exists(), "tmp file must be deleted on Drop");
+        assert!(!final_path.exists(), "final file must not exist");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn temp_cache_writer_refuses_commit_after_write_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "scpulse-hls-fail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let cache = AudioDiskCache::new(&dir, 10);
+        let (tmp_path, final_path) = cache.paths_for_recording(43, "audio/mpeg");
+        let mut writer = TempCacheWriter::create(Some(CacheRecordTarget {
+            cache: cache.clone(),
+            tmp_path: tmp_path.clone(),
+            final_path: final_path.clone(),
+        }))
+        .await
+        .expect("temp file created");
+        writer.write(b"ok-prefix").await;
+        writer.write_failed = true;
+        writer.commit().await;
+
+        assert!(
+            !tmp_path.exists(),
+            "tmp file must be removed after failed commit"
+        );
+        assert!(!final_path.exists(), "corrupted file must not be committed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

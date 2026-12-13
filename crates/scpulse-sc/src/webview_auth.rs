@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -11,15 +11,15 @@ use tracing::{debug, info, warn};
 
 #[derive(Debug, Error)]
 pub enum WebViewAuthError {
-    #[error("Открыто окно входа в браузере по умолчанию. Автозахват токена доступен для Chromium-браузеров; для Firefox/других браузеров скопируйте cookie `oauth_token` и вставьте в Настройках.")]
+    #[error("Login page opened in the default browser; automatic token capture needs a Chromium-based browser")]
     OpenedInDefaultBrowser,
-    #[error("Не удалось открыть браузер по умолчанию: {0}. Вы можете вставить oauth_token вручную в Настройках.")]
+    #[error("Could not open the default browser: {0}")]
     BrowserNotFound(String),
-    #[error("Окно входа было закрыто до завершения авторизации")]
+    #[error("Login window was closed before sign-in completed")]
     CancelledByUser,
-    #[error("Время ожидания входа истекло (5 минут)")]
+    #[error("Login timed out (5 minutes)")]
     TimedOut,
-    #[error("Не удалось запустить окно входа: {0}")]
+    #[error("Could not launch the login window: {0}")]
     ProcessError(String),
 }
 
@@ -34,49 +34,34 @@ struct CdpVersionInfo {
 ///
 /// As soon as SoundCloud sets the `oauth_token` cookie, the helper immediately kills the browser
 /// process tree and wipes the temporary profile directory so **0 bytes of WebView/Edge remain in RAM**.
-pub async fn login_via_temporary_webview(proxy_url: Option<&str>) -> Result<String, WebViewAuthError> {
-    let Some(browser_bin) = find_browser_executable() else {
+pub async fn login_via_temporary_webview(
+    proxy_url: Option<&str>,
+) -> Result<String, WebViewAuthError> {
+    let Some(browser_bin) = find_browser_executable().await else {
         open_url_in_system_browser("https://soundcloud.com/signin")
             .map_err(WebViewAuthError::BrowserNotFound)?;
         return Err(WebViewAuthError::OpenedInDefaultBrowser);
     };
-    let debug_port = allocate_ephemeral_port().map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let temp_profile = std::env::temp_dir().join(format!("scpulse_login_{unique}"));
-    std::fs::create_dir_all(&temp_profile)
-        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+    let debug_port =
+        allocate_ephemeral_port().map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
 
     info!(
         "Launching temporary isolated login window ({}) on local debug port {debug_port}",
         browser_bin.display()
     );
 
-    let mut cmd = Command::new(&browser_bin);
-    cmd.arg("--app=https://soundcloud.com/signin")
-        .arg(format!("--user-data-dir={}", temp_profile.display()))
-        .arg(format!("--remote-debugging-port={debug_port}"))
-        .arg("--remote-allow-origins=*")
-        .arg("--window-size=480,720")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-extensions")
-        .arg("--disable-sync")
-        .arg("--disable-background-networking");
-
-    if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
-        cmd.arg(format!("--proxy-server={}", proxy.trim()));
-    }
-
-    let mut child = cmd
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+    let mut window = TempChromiumWindow::launch(
+        &browser_bin,
+        "scpulse_login",
+        "https://soundcloud.com/signin",
+        "480,720",
+        &[
+            format!("--remote-debugging-port={debug_port}"),
+            "--disable-background-networking".to_string(),
+        ],
+        proxy_url,
+        false,
+    )?;
 
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -89,7 +74,7 @@ pub async fn login_via_temporary_webview(proxy_url: Option<&str>) -> Result<Stri
     let mut extracted_token: Option<String> = None;
 
     while tokio::time::Instant::now() < deadline {
-        if let Ok(Some(_status)) = child.try_wait() {
+        if let Ok(Some(_status)) = window.child.try_wait() {
             break;
         }
 
@@ -110,13 +95,7 @@ pub async fn login_via_temporary_webview(proxy_url: Option<&str>) -> Result<Stri
         tokio::time::sleep(Duration::from_millis(650)).await;
     }
 
-    // Ensure child process is completely terminated and temp profile is wiped from disk
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    if let Err(err) = std::fs::remove_dir_all(&temp_profile) {
-        warn!("Could not immediately delete temp auth profile {}: {err}", temp_profile.display());
-    }
+    window.close().await;
 
     match extracted_token {
         Some(token) => Ok(token),
@@ -127,32 +106,10 @@ pub async fn login_via_temporary_webview(proxy_url: Option<&str>) -> Result<Stri
 
 /// Opens a URL in the OS default web browser (universal across Linux, Windows, macOS).
 pub fn open_url_in_system_browser(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open")
-        .arg(url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    status
-        .map(|_| ())
-        .map_err(|e| format!("failed to launch system browser: {e}"))
+    scpulse_os::open_url_in_system_browser(url)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn find_in_path(bin: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -165,14 +122,27 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn default_linux_chromium_browser() -> Option<PathBuf> {
+const LINUX_CHROMIUM_BROWSERS: &[(&str, &[&str])] = &[
+    ("brave", &["brave", "brave-browser"]),
+    ("vivaldi", &["vivaldi-stable", "vivaldi"]),
+    ("edge", &["microsoft-edge-stable", "microsoft-edge"]),
+    ("chromium", &["chromium", "chromium-browser"]),
+    ("chrome", &["google-chrome-stable", "google-chrome"]),
+    ("opera", &["opera"]),
+    ("thorium", &["thorium-browser"]),
+    ("helium", &["helium", "helium-browser"]),
+];
+
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn default_linux_chromium_browser() -> Option<PathBuf> {
     // 1) Check $BROWSER environment variable
     if let Ok(browser_env) = std::env::var("BROWSER") {
         let first = browser_env.split(':').next().unwrap_or("").trim();
         let lower = first.to_ascii_lowercase();
-        if ["chrom", "brave", "vivaldi", "edge", "opera", "thorium", "helium"]
+        if LINUX_CHROMIUM_BROWSERS
             .iter()
-            .any(|k| lower.contains(k))
+            .any(|(key, _)| lower.contains(key))
+            || lower.contains("chrom")
         {
             let p = PathBuf::from(first);
             if p.is_file() {
@@ -184,35 +154,23 @@ fn default_linux_chromium_browser() -> Option<PathBuf> {
         }
     }
 
-    // 2) Query xdg-settings default-web-browser
-    if let Ok(out) = std::process::Command::new("xdg-settings")
+    // 2) Query xdg-settings default-web-browser asynchronously
+    if let Ok(out) = Command::new("xdg-settings")
         .args(["get", "default-web-browser"])
         .output()
+        .await
     {
         if out.status.success() {
-            let desktop = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
-            let mapped: &[&str] = if desktop.contains("brave") {
-                &["brave", "brave-browser"]
-            } else if desktop.contains("vivaldi") {
-                &["vivaldi-stable", "vivaldi"]
-            } else if desktop.contains("edge") {
-                &["microsoft-edge-stable", "microsoft-edge"]
-            } else if desktop.contains("chromium") {
-                &["chromium", "chromium-browser"]
-            } else if desktop.contains("chrome") {
-                &["google-chrome-stable", "google-chrome"]
-            } else if desktop.contains("opera") {
-                &["opera"]
-            } else if desktop.contains("thorium") {
-                &["thorium-browser"]
-            } else if desktop.contains("helium") {
-                &["helium", "helium-browser"]
-            } else {
-                &[]
-            };
-            for bin in mapped {
-                if let Some(found) = find_in_path(bin) {
-                    return Some(found);
+            let desktop = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .to_ascii_lowercase();
+            for &(key, bins) in LINUX_CHROMIUM_BROWSERS {
+                if desktop.contains(key) {
+                    for bin in bins {
+                        if let Some(found) = find_in_path(bin) {
+                            return Some(found);
+                        }
+                    }
                 }
             }
         }
@@ -220,7 +178,7 @@ fn default_linux_chromium_browser() -> Option<PathBuf> {
     None
 }
 
-fn find_browser_executable() -> Option<PathBuf> {
+async fn find_browser_executable() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let system_candidates = [
@@ -256,7 +214,7 @@ fn find_browser_executable() -> Option<PathBuf> {
                 }
             }
         }
-        return None;
+        None
     }
 
     #[cfg(target_os = "macos")]
@@ -279,35 +237,197 @@ fn find_browser_executable() -> Option<PathBuf> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Some(default_bin) = default_linux_chromium_browser() {
+        if let Some(default_bin) = default_linux_chromium_browser().await {
             return Some(default_bin);
         }
-        let linux_candidates = [
-            "chromium",
-            "chromium-browser",
-            "google-chrome-stable",
-            "google-chrome",
-            "brave",
-            "brave-browser",
-            "vivaldi-stable",
-            "vivaldi",
-            "microsoft-edge-stable",
-            "microsoft-edge",
-            "opera",
-            "thorium-browser",
-        ];
-        for bin in linux_candidates {
-            if let Some(found) = find_in_path(bin) {
-                return Some(found);
+        for &(_, bins) in LINUX_CHROMIUM_BROWSERS {
+            for bin in bins {
+                if let Some(found) = find_in_path(bin) {
+                    return Some(found);
+                }
             }
         }
         None
     }
 }
 
+/// Isolated Chromium `--app` window with a private temp profile that is wiped on `close()`.
+struct TempChromiumWindow {
+    child: tokio::process::Child,
+    profile: PathBuf,
+}
+
+impl TempChromiumWindow {
+    fn launch(
+        bin: &std::path::Path,
+        profile_prefix: &str,
+        app_url: &str,
+        window_size: &str,
+        extra_args: &[String],
+        proxy_url: Option<&str>,
+        bypass_local_proxy: bool,
+    ) -> Result<Self, WebViewAuthError> {
+        let profile = create_private_temp_dir(profile_prefix)?;
+        let mut cmd = Command::new(bin);
+        cmd.arg(format!("--app={app_url}"))
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--window-size={window_size}"))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-extensions")
+            .arg("--disable-sync")
+            .args(extra_args);
+
+        if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
+            cmd.arg(format!("--proxy-server={}", proxy.trim()));
+            if bypass_local_proxy {
+                cmd.arg("--proxy-bypass-list=127.0.0.1;localhost");
+            }
+        }
+
+        match cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => Ok(Self { child, profile }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&profile);
+                Err(WebViewAuthError::ProcessError(e.to_string()))
+            }
+        }
+    }
+
+    /// Terminates the browser process tree and deletes the temporary profile directory.
+    async fn close(mut self) {
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if let Err(err) = std::fs::remove_dir_all(&self.profile) {
+            warn!(
+                "Could not immediately delete temp auth profile {}: {err}",
+                self.profile.display()
+            );
+        }
+    }
+}
+
+fn create_private_temp_dir(prefix: &str) -> Result<PathBuf, WebViewAuthError> {
+    let token = generate_session_token();
+    let dir = std::env::temp_dir().join(format!("{prefix}_{token}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
+    }
+    Ok(dir)
+}
+
 fn allocate_ephemeral_port() -> std::io::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())
+}
+
+/// Validates that a DataDome CAPTCHA URL is `https://` on `captcha-delivery.com` (or a subdomain)
+/// and returns `(canonical_url, expected_origin)` for iframe embedding and `ev.origin` checking.
+pub(crate) fn validate_captcha_url(raw: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "captcha-delivery.com" && !host.ends_with(".captcha-delivery.com") {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    Some((parsed.into(), origin))
+}
+
+fn escape_html_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn generate_session_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let a = RandomState::new().build_hasher().finish();
+    let b = RandomState::new().build_hasher().finish();
+    format!("{a:016x}{b:016x}")
+}
+
+/// Reads an HTTP/1.1 request (headers + `Content-Length` body, capped at 64 KiB) from `stream`.
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
+    const MAX_HEADER_BYTES: usize = 16 * 1024;
+    const MAX_BODY_BYTES: usize = 64 * 1024;
+
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            return None;
+        }
+    };
+
+    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+        .min(MAX_BODY_BYTES);
+
+    let target_len = header_end + content_length;
+    while buf.len() < target_len {
+        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            break;
+        }
+        let remaining = target_len - buf.len();
+        buf.extend_from_slice(&chunk[..n.min(remaining)]);
+    }
+
+    let body = String::from_utf8_lossy(&buf[header_end..buf.len().min(target_len)]).into_owned();
+    Some((headers, body))
 }
 
 /// Opens a visible temporary browser window hosting SoundCloud's DataDome CAPTCHA inside an `<iframe>`
@@ -318,7 +438,12 @@ pub async fn solve_datadome_captcha_in_window(
     user_agent: &str,
     proxy_url: Option<&str>,
 ) -> Result<String, WebViewAuthError> {
-    let browser_bin = find_browser_executable();
+    let (canonical_captcha_url, expected_origin) =
+        validate_captcha_url(captcha_url).ok_or_else(|| {
+            WebViewAuthError::ProcessError("Invalid or untrusted CAPTCHA URL".to_string())
+        })?;
+
+    let browser_bin = find_browser_executable().await;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -330,9 +455,10 @@ pub async fn solve_datadome_captcha_in_window(
 
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<String>();
     let done_tx_slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(done_tx)));
-    let iframe_src_escaped = captcha_url
-        .replace('&', "&amp;")
-        .replace('"', "&quot;");
+    let session_token = generate_session_token();
+    let iframe_src_escaped = escape_html_attr(&canonical_captcha_url);
+    let expected_origin_json = serde_json::to_string(&expected_origin)
+        .unwrap_or_else(|_| "\"https://geo.captcha-delivery.com\"".to_string());
 
     let html_page = format!(
         r#"<!DOCTYPE html>
@@ -348,11 +474,18 @@ iframe {{ border: 0; width: 100%; height: 100%; display: block; }}
 <body>
 <iframe src="{iframe_src_escaped}" allow="autoplay; fullscreen"></iframe>
 <script>
+const EXPECTED_ORIGIN = {expected_origin_json};
+const SESSION_TOKEN = "{session_token}";
 window.addEventListener("message", function(ev) {{
   try {{
+    if (ev.origin !== EXPECTED_ORIGIN) return;
     var payload = (typeof ev.data === "string") ? ev.data : JSON.stringify(ev.data);
     if (payload && payload.indexOf("datadome=") !== -1) {{
-      fetch("/done", {{ method: "POST", body: payload }}).catch(function(){{}});
+      fetch("/done", {{
+        method: "POST",
+        headers: {{ "X-SCPulse-Token": SESSION_TOKEN }},
+        body: payload
+      }}).catch(function(){{}});
     }}
   }} catch (e) {{}}
 }});
@@ -368,23 +501,31 @@ window.addEventListener("message", function(ev) {{
             };
             let html = html_page.clone();
             let slot = done_tx_slot.clone();
+            let expected_token = session_token.clone();
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 8192];
-                let Ok(n) = stream.read(&mut buf).await else {
+                let Some((headers, body)) = read_http_request(&mut stream).await else {
                     return;
                 };
-                if n == 0 {
-                    return;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                if req.starts_with("POST /done") {
-                    let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
-                    if let Some(cookie_val) = extract_datadome_value(body) {
+                if headers.starts_with("POST /done") {
+                    let token_ok = headers.lines().any(|line| {
+                        line.split_once(':').is_some_and(|(k, v)| {
+                            k.trim().eq_ignore_ascii_case("x-scpulse-token")
+                                && v.trim() == expected_token
+                        })
+                    });
+                    if !token_ok {
+                        let resp =
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    if let Some(cookie_val) = extract_datadome_value(&body) {
                         if let Some(tx) = slot.lock().await.take() {
                             let _ = tx.send(cookie_val);
                         }
                     }
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+                    let resp =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
                     let _ = stream.write_all(resp.as_bytes()).await;
                 } else {
                     let resp = format!(
@@ -398,47 +539,29 @@ window.addEventListener("message", function(ev) {{
         }
     });
 
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let temp_profile = std::env::temp_dir().join(format!("scpulse_captcha_{unique}"));
-    std::fs::create_dir_all(&temp_profile)
-        .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?;
-
-    info!("Opening visible browser window for user CAPTCHA verification (127.0.0.1:{local_port})...");
+    info!(
+        "Opening visible browser window for user CAPTCHA verification (127.0.0.1:{local_port})..."
+    );
 
     let captcha_local_url = format!("http://127.0.0.1:{local_port}/");
-    let mut child = if let Some(bin) = browser_bin {
-        let mut cmd = Command::new(&bin);
-        cmd.arg(format!("--app={captcha_local_url}"))
-            .arg(format!("--user-data-dir={}", temp_profile.display()))
-            .arg(format!("--user-agent={user_agent}"))
-            .arg("--window-size=480,660")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-extensions")
-            .arg("--disable-sync");
-
-        if let Some(proxy) = proxy_url.filter(|p| !p.trim().is_empty()) {
-            cmd.arg(format!("--proxy-server={}", proxy.trim()))
-                .arg("--proxy-bypass-list=127.0.0.1;localhost");
+    let mut window = match browser_bin {
+        Some(bin) => Some(TempChromiumWindow::launch(
+            &bin,
+            "scpulse_captcha",
+            &captcha_local_url,
+            "480,660",
+            &[format!("--user-agent={user_agent}")],
+            proxy_url,
+            true,
+        )?),
+        None => {
+            open_url_in_system_browser(&captcha_local_url)
+                .map_err(WebViewAuthError::BrowserNotFound)?;
+            None
         }
-
-        Some(
-            cmd.stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .map_err(|e| WebViewAuthError::ProcessError(e.to_string()))?,
-        )
-    } else {
-        open_url_in_system_browser(&captcha_local_url)
-            .map_err(WebViewAuthError::BrowserNotFound)?;
-        None
     };
 
-    let result = if let Some(ref mut proc_child) = child {
+    let result = if let Some(win) = window.as_mut() {
         tokio::select! {
             res = &mut done_rx => {
                 match res {
@@ -449,7 +572,7 @@ window.addEventListener("message", function(ev) {{
                     Err(_) => Err(WebViewAuthError::CancelledByUser),
                 }
             }
-            _ = proc_child.wait() => {
+            _ = win.child.wait() => {
                 Err(WebViewAuthError::CancelledByUser)
             }
             _ = tokio::time::sleep(Duration::from_secs(180)) => {
@@ -474,12 +597,9 @@ window.addEventListener("message", function(ev) {{
     };
 
     server_task.abort();
-    if let Some(mut proc_child) = child {
-        let _ = proc_child.kill().await;
-        let _ = proc_child.wait().await;
+    if let Some(win) = window {
+        win.close().await;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let _ = std::fs::remove_dir_all(&temp_profile);
 
     result
 }
@@ -562,6 +682,13 @@ async fn cdp_single_command(ws_url: &str, payload: &str) -> Result<String, Strin
             return Err("WebSocket handshake header overflow".into());
         }
     }
+    let status_line = String::from_utf8_lossy(&header_buf);
+    if !status_line.starts_with("HTTP/1.1 101") {
+        return Err(format!(
+            "WebSocket handshake failed: {}",
+            status_line.lines().next().unwrap_or("invalid response")
+        ));
+    }
 
     let frame = encode_masked_ws_text_frame(payload.as_bytes());
     stream.write_all(&frame).await.map_err(|e| e.to_string())?;
@@ -595,16 +722,23 @@ pub(crate) fn encode_masked_ws_text_frame(payload: &[u8]) -> Vec<u8> {
 }
 
 async fn read_unmasked_ws_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+    const MAX_WS_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
     let mut hdr = [0u8; 2];
     stream
         .read_exact(&mut hdr)
         .await
         .map_err(|e| e.to_string())?;
 
+    let opcode = hdr[0] & 0x0F;
+    if opcode == 0x8 {
+        return Err("WebSocket closed by peer".into());
+    }
+
     let masked = (hdr[1] & 0x80) != 0;
     let len_code = (hdr[1] & 0x7F) as usize;
 
-    let payload_len = if len_code < 126 {
+    let payload_len: usize = if len_code < 126 {
         len_code
     } else if len_code == 126 {
         let mut ext = [0u8; 2];
@@ -619,8 +753,15 @@ async fn read_unmasked_ws_frame(stream: &mut TcpStream) -> Result<Vec<u8>, Strin
             .read_exact(&mut ext)
             .await
             .map_err(|e| e.to_string())?;
-        u64::from_be_bytes(ext) as usize
+        let raw = u64::from_be_bytes(ext);
+        usize::try_from(raw).map_err(|_| "WebSocket payload length overflow".to_string())?
     };
+
+    if payload_len > MAX_WS_PAYLOAD_BYTES {
+        return Err(format!(
+            "WebSocket payload too large ({payload_len} bytes > {MAX_WS_PAYLOAD_BYTES})"
+        ));
+    }
 
     let mut mask = [0u8; 4];
     if masked {

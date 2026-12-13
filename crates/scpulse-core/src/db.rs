@@ -1,10 +1,10 @@
 use crate::config::AppConfig;
 use crate::models::{Playlist, Track, UserProfile};
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
 use redb::{Database, ReadableTable, TableDefinition};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tracing::warn;
 
 const CONFIG_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
 const PROFILE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("user_profile");
@@ -12,7 +12,7 @@ const LIKES_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("liked_tra
 const PLAYLISTS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("playlists");
 const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("play_history");
 
-const MAX_HISTORY_ENTRIES: usize = 200;
+pub const MAX_HISTORY_ENTRIES: usize = 200;
 
 /// Ultra-fast pure-Rust ACID embedded storage (`redb`) for sub-50ms cold start.
 #[derive(Clone)]
@@ -23,9 +23,7 @@ pub struct LocalDb {
 
 impl LocalDb {
     pub fn open_default() -> Result<Self> {
-        let proj = ProjectDirs::from("com", "SCPulse", "SCPulse")
-            .context("Could not resolve Windows LocalAppData directory")?;
-        let data_dir = proj.data_local_dir().to_path_buf();
+        let data_dir = crate::app_data_dir()?;
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("Failed to create app data dir: {}", data_dir.display()))?;
         let db_path = data_dir.join("scpulse_cache.redb");
@@ -58,16 +56,35 @@ impl LocalDb {
     }
 
     pub fn load_config(&self) -> AppConfig {
-        let Ok(read_txn) = self.db.begin_read() else {
-            return AppConfig::default();
+        let read_txn = match self.db.begin_read() {
+            Ok(tx) => tx,
+            Err(err) => {
+                warn!("LocalDb load_config begin_read failed: {err}");
+                return AppConfig::default();
+            }
         };
-        let Ok(table) = read_txn.open_table(CONFIG_TABLE) else {
-            return AppConfig::default();
+        let table = match read_txn.open_table(CONFIG_TABLE) {
+            Ok(t) => t,
+            Err(err) => {
+                warn!("LocalDb load_config open_table failed: {err}");
+                return AppConfig::default();
+            }
         };
-        let Ok(Some(guard)) = table.get("app_config") else {
-            return AppConfig::default();
+        let guard = match table.get("app_config") {
+            Ok(Some(g)) => g,
+            Ok(None) => return AppConfig::default(),
+            Err(err) => {
+                warn!("LocalDb load_config get failed: {err}");
+                return AppConfig::default();
+            }
         };
-        serde_json::from_slice(guard.value()).unwrap_or_default()
+        match serde_json::from_slice(guard.value()) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                warn!("LocalDb load_config JSON parse failed (using defaults): {err}");
+                AppConfig::default()
+            }
+        }
     }
 
     pub fn save_config(&self, config: &AppConfig) -> Result<()> {
@@ -85,7 +102,13 @@ impl LocalDb {
         let read_txn = self.db.begin_read().ok()?;
         let table = read_txn.open_table(PROFILE_TABLE).ok()?;
         let guard = table.get("me").ok()??;
-        serde_json::from_slice(guard.value()).ok()
+        match serde_json::from_slice(guard.value()) {
+            Ok(p) => Some(p),
+            Err(err) => {
+                warn!("LocalDb load_profile JSON parse failed: {err}");
+                None
+            }
+        }
     }
 
     pub fn save_profile(&self, profile: &UserProfile) -> Result<()> {
@@ -184,11 +207,7 @@ impl LocalDb {
             let mut table = write_txn.open_table(HISTORY_TABLE)?;
             table.insert(timestamp_ms, bytes.as_slice())?;
 
-            let keys: Vec<u64> = table
-                .iter()?
-                .flatten()
-                .map(|(k, _)| k.value())
-                .collect();
+            let keys: Vec<u64> = table.iter()?.flatten().map(|(k, _)| k.value()).collect();
             if keys.len() > MAX_HISTORY_ENTRIES {
                 for old_key in keys.iter().take(keys.len() - MAX_HISTORY_ENTRIES) {
                     let _ = table.remove(*old_key)?;
@@ -241,24 +260,19 @@ mod tests {
 
         let sample_track = Track {
             id: 12345,
-            urn: Some("soundcloud:tracks:12345".into()),
             title: "Resonance".into(),
             artist: "HOME".into(),
-            artist_id: 99,
             duration_ms: 212_000,
             artwork_url: Some("https://i1.sndcdn.com/artworks-000-large.jpg".into()),
             waveform_url: None,
             permalink_url: "https://soundcloud.com/home-2001/resonance".into(),
-            genre: Some("Synthwave".into()),
-            streamable: true,
             liked: true,
-            playback_count: Some(1_000_000),
-            likes_count: Some(50_000),
             track_authorization: None,
             transcodings: vec![],
         };
 
-        db.save_liked_tracks(&[sample_track.clone()]).unwrap();
+        db.save_liked_tracks(std::slice::from_ref(&sample_track))
+            .unwrap();
         let loaded = db.load_liked_tracks();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].title, "Resonance");

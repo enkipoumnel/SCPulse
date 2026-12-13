@@ -23,9 +23,6 @@ impl From<RawUser> for UserProfile {
             id: raw.id,
             username: raw.username,
             permalink: raw.permalink,
-            avatar_url: raw.avatar_url,
-            likes_count: raw.track_likes_count.or(raw.likes_count).unwrap_or(0),
-            playlists_count: raw.playlist_count.unwrap_or(0),
         }
     }
 }
@@ -46,8 +43,6 @@ pub struct RawTranscoding {
     pub preset: String,
     #[serde(default)]
     pub quality: String,
-    #[serde(default)]
-    pub is_legacy_transcoding: bool,
     pub format: Option<RawFormat>,
 }
 
@@ -60,8 +55,6 @@ pub struct RawMedia {
 #[derive(Debug, Deserialize)]
 pub struct RawTrackUser {
     #[serde(default)]
-    pub id: u64,
-    #[serde(default)]
     pub username: String,
     pub avatar_url: Option<String>,
 }
@@ -71,7 +64,6 @@ pub struct RawTrackUser {
 #[derive(Debug, Deserialize)]
 pub struct RawTrack {
     pub id: u64,
-    pub urn: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -82,11 +74,6 @@ pub struct RawTrack {
     pub waveform_url: Option<String>,
     #[serde(default)]
     pub permalink_url: String,
-    pub genre: Option<String>,
-    #[serde(default)]
-    pub streamable: Option<bool>,
-    pub playback_count: Option<u64>,
-    pub likes_count: Option<u64>,
     pub track_authorization: Option<String>,
     pub user: Option<RawTrackUser>,
     pub media: Option<RawMedia>,
@@ -99,10 +86,10 @@ impl RawTrack {
 
     pub fn into_track(self, liked: bool) -> Track {
         let user_avatar = self.user.as_ref().and_then(|u| u.avatar_url.clone());
-        let (artist_id, artist) = self
+        let artist = self
             .user
-            .map(|u| (u.id, u.username))
-            .unwrap_or_else(|| (0, "Unknown Artist".to_string()));
+            .map(|u| u.username)
+            .unwrap_or_else(|| "Unknown Artist".to_string());
 
         let transcodings = self
             .media
@@ -126,7 +113,6 @@ impl RawTrack {
                             mime_type,
                             preset: t.preset,
                             quality: t.quality,
-                            is_legacy_transcoding: t.is_legacy_transcoding,
                         }
                     })
                     .collect()
@@ -135,19 +121,13 @@ impl RawTrack {
 
         Track {
             id: self.id,
-            urn: self.urn,
             title: self.title,
             artist,
-            artist_id,
             duration_ms: self.full_duration.unwrap_or(self.duration),
             artwork_url: self.artwork_url.or(user_avatar),
             waveform_url: self.waveform_url,
             permalink_url: self.permalink_url,
-            genre: self.genre,
-            streamable: self.streamable.unwrap_or(true),
             liked,
-            playback_count: self.playback_count,
-            likes_count: self.likes_count,
             track_authorization: self.track_authorization,
             transcodings,
         }
@@ -164,8 +144,6 @@ pub struct RawPlaylist {
     pub artwork_url: Option<String>,
     #[serde(default)]
     pub permalink_url: String,
-    #[serde(default)]
-    pub is_album: bool,
     pub user: Option<RawTrackUser>,
     #[serde(default)]
     pub tracks: Vec<RawTrack>,
@@ -200,7 +178,6 @@ impl RawPlaylist {
             track_count: count,
             artwork_url: self.artwork_url.or(fallback_art),
             permalink_url: self.permalink_url,
-            is_album: self.is_album,
             tracks,
         }
     }
@@ -226,8 +203,6 @@ pub struct LikePlaylistItem {
 
 #[derive(Debug, Deserialize)]
 pub struct StreamFeedItem {
-    #[serde(rename = "type", default)]
-    pub item_type: String,
     pub track: Option<RawTrack>,
 }
 

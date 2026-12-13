@@ -1,5 +1,4 @@
 use crate::theme;
-use crate::Message;
 use iced::widget::{container, horizontal_space, image, row, svg};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 use std::sync::OnceLock;
@@ -136,7 +135,7 @@ fn svg_handle(kind: IconKind) -> svg::Handle {
 
 /// Crisp lavender soundwave equalizer logo built from native rounded quads.
 /// Gently animates when audio is playing!
-pub fn brand_logo<'a>(is_playing: bool, phase: f32) -> Element<'a, Message> {
+pub fn brand_logo<'a, M: 'a>(is_playing: bool, phase: f32) -> Element<'a, M> {
     let base_heights = [7.0f32, 13.0, 20.0, 14.0, 22.0, 12.0, 7.0];
     let mut bars = row![].spacing(2.5).align_y(Alignment::Center);
     for (i, base_h) in base_heights.into_iter().enumerate() {
@@ -172,7 +171,7 @@ pub fn brand_logo<'a>(is_playing: bool, phase: f32) -> Element<'a, Message> {
 }
 
 /// Razor-sharp anti-aliased inline SVG icons (zero tofu boxes on Linux & Windows).
-pub fn icon<'a>(kind: IconKind, size: f32, color: Color) -> Element<'a, Message> {
+pub fn icon<'a, M: 'a>(kind: IconKind, size: f32, color: Color) -> Element<'a, M> {
     svg(svg_handle(kind))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
@@ -181,13 +180,13 @@ pub fn icon<'a>(kind: IconKind, size: f32, color: Color) -> Element<'a, Message>
 }
 
 /// Track artwork cover: shows real SoundCloud album art when loaded, or sleek gradient fallback.
-pub fn track_cover<'a>(
+pub fn track_cover<'a, M: 'a>(
     seed: u64,
     artwork: Option<&image::Handle>,
     width: Length,
     height: Length,
     radius: f32,
-) -> Element<'a, Message> {
+) -> Element<'a, M> {
     if let Some(handle) = artwork {
         return container(
             image(handle.clone())
@@ -230,7 +229,8 @@ pub fn track_cover<'a>(
 
 /// Slim, crisp vertical SoundCloud-style audio waveform (uses real SoundCloud samples when loaded).
 /// Lightweight pure containers (zero nested buttons) so tab transitions stay instantaneous.
-pub fn waveform<'a>(
+#[allow(clippy::too_many_arguments)]
+pub fn waveform<'a, M: 'a>(
     seed: u64,
     real_samples: Option<&[f32]>,
     progress: f32,
@@ -239,7 +239,7 @@ pub fn waveform<'a>(
     anim_phase: f32,
     bar_count: usize,
     height: f32,
-) -> Element<'a, Message> {
+) -> Element<'a, M> {
     let n = bar_count.clamp(20, 96);
     let played_cutoff = if is_active {
         (progress.clamp(0.0, 1.0) * n as f32) as usize
@@ -259,7 +259,7 @@ pub fn waveform<'a>(
     for i in 0..n {
         let mut amp = if let Some(samples) = real_samples.filter(|s| !s.is_empty()) {
             let idx = (i * samples.len()) / n;
-            samples[idx.min(samples.len() - 1)].clamp(0.10, 1.0)
+            samples[idx.min(samples.len().saturating_sub(1))].clamp(0.10, 1.0)
         } else {
             let t = i as f32 / n as f32;
             let env = 0.25

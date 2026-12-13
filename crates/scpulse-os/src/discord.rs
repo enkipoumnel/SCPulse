@@ -32,10 +32,11 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_DISCORD_APP_ID.to_string());
 
-    std::thread::Builder::new()
+    let spawn_res = std::thread::Builder::new()
         .name("scpulse-discord-rpc".into())
         .spawn(move || {
             let mut pipe: Option<IpcStream> = None;
+            let mut last_connect_attempt: Option<std::time::Instant> = None;
             let mut active_track: Option<Track> = None;
             let mut nonce_counter: u64 = 1;
 
@@ -49,7 +50,7 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
                 match ev {
                     CoreEvent::TrackStarted(track) => {
                         active_track = Some(*track.clone());
-                        ensure_connected(&mut pipe, &client_id);
+                        ensure_connected(&mut pipe, &mut last_connect_attempt, &client_id);
                         if let Some(p) = pipe.as_mut() {
                             nonce_counter += 1;
                             if send_playing_activity(p, &track, 0, nonce_counter).is_err() {
@@ -67,9 +68,10 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
                             }
                         }
                         PlaybackStatus::Playing => {
-                            if let Some(track) = snap.current_track.as_ref().or(active_track.as_ref())
+                            if let Some(track) =
+                                snap.current_track.as_ref().or(active_track.as_ref())
                             {
-                                ensure_connected(&mut pipe, &client_id);
+                                ensure_connected(&mut pipe, &mut last_connect_attempt, &client_id);
                                 if let Some(p) = pipe.as_mut() {
                                     nonce_counter += 1;
                                     if send_playing_activity(
@@ -94,15 +96,27 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
             if let Some(mut p) = pipe {
                 let _ = write_ipc_frame(&mut p, OP_CLOSE, &json!({}));
             }
-        })
-        .ok();
+        });
+    if let Err(err) = spawn_res {
+        tracing::warn!("Failed to spawn Discord RPC thread: {err}");
+    }
 }
 
+const RECONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[cfg(windows)]
-fn ensure_connected(pipe: &mut Option<IpcStream>, client_id: &str) {
+fn ensure_connected(
+    pipe: &mut Option<IpcStream>,
+    last_attempt: &mut Option<std::time::Instant>,
+    client_id: &str,
+) {
     if pipe.is_some() {
         return;
     }
+    if last_attempt.is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN) {
+        return;
+    }
+    *last_attempt = Some(std::time::Instant::now());
     for idx in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{idx}");
         if let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) {
@@ -122,10 +136,18 @@ fn ensure_connected(pipe: &mut Option<IpcStream>, client_id: &str) {
 }
 
 #[cfg(unix)]
-fn ensure_connected(pipe: &mut Option<IpcStream>, client_id: &str) {
+fn ensure_connected(
+    pipe: &mut Option<IpcStream>,
+    last_attempt: &mut Option<std::time::Instant>,
+    client_id: &str,
+) {
     if pipe.is_some() {
         return;
     }
+    if last_attempt.is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN) {
+        return;
+    }
+    *last_attempt = Some(std::time::Instant::now());
 
     let mut base_dirs: Vec<String> = Vec::new();
     for env_key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
@@ -230,7 +252,7 @@ fn send_playing_activity(
         track.artist, track.title
     );
     write_ipc_frame(pipe, OP_FRAME, &payload)?;
-    let _ = read_ipc_frame(pipe);
+    read_ipc_frame(pipe)?;
     Ok(())
 }
 
@@ -244,7 +266,7 @@ fn send_clear_activity(pipe: &mut IpcStream, nonce: u64) -> std::io::Result<()> 
         "nonce": format!("scpulse-clear-{nonce}"),
     });
     write_ipc_frame(pipe, OP_FRAME, &payload)?;
-    let _ = read_ipc_frame(pipe);
+    read_ipc_frame(pipe)?;
     Ok(())
 }
 
