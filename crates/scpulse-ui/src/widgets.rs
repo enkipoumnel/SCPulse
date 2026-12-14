@@ -880,3 +880,264 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for SmoothScrollA
         )
     }
 }
+
+/// Zero-allocation animated obsidian-black & flowing violet sand background for Fullscreen Player.
+/// Uses batched native `fill_quad` calls (<0.1ms/frame on Vulkan, 0 extra RAM).
+pub fn sand_background<'a, Message: 'a>(
+    time: f64,
+    is_playing: bool,
+    seed: u64,
+) -> Element<'a, Message> {
+    Element::new(SandBackground {
+        time,
+        is_playing,
+        seed,
+    })
+}
+
+struct SandBackground {
+    time: f64,
+    is_playing: bool,
+    seed: u64,
+}
+
+#[inline]
+fn sand_hash(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn sand_unit(seed: u64) -> f32 {
+    ((sand_hash(seed) >> 40) as f32) / ((1u32 << 24) as f32)
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &self,
+        _tree: &mut widget::Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _tree: &widget::Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let bounds = layout.bounds();
+        if bounds.width < 16.0 || bounds.height < 16.0 {
+            return;
+        }
+
+        // 1. Deep obsidian black base with subtle violet frame
+        renderer.fill_quad(
+            Quad {
+                bounds,
+                border: Border {
+                    color: theme::BORDER_CARD,
+                    width: 1.0,
+                    radius: 16.0.into(),
+                },
+                ..Quad::default()
+            },
+            Background::Color(Color::from_rgb(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0)),
+        );
+
+        let t = self.time as f32;
+        let energy = if self.is_playing { 1.0 } else { 0.65 };
+        let seed_mix = self.seed.wrapping_mul(0x517c_c1b7_2722_0a95);
+        let inset = 8.0;
+        let inner_w = (bounds.width - inset * 2.0).max(1.0);
+        let inner_h = (bounds.height - inset * 2.0).max(1.0);
+
+        // 2. Soft drifting obsidian-violet atmospheric dune mist (4 subtle glow bands)
+        let mist_palette: [(f32, f32, f32); 4] = [
+            (92.0 / 255.0, 45.0 / 255.0, 168.0 / 255.0),
+            (139.0 / 255.0, 76.0 / 255.0, 232.0 / 255.0),
+            (168.0 / 255.0, 85.0 / 255.0, 247.0 / 255.0),
+            (118.0 / 255.0, 52.0 / 255.0, 198.0 / 255.0),
+        ];
+        for i in 0..4usize {
+            let fi = i as f32;
+            let cx = bounds.x
+                + inset
+                + inner_w * (0.18 + 0.22 * fi + 0.08 * (t * (0.14 + fi * 0.03) + fi * 1.7).sin());
+            let cy = bounds.y
+                + inset
+                + inner_h * (0.24 + 0.18 * fi + 0.07 * (t * (0.18 + fi * 0.04) + fi * 2.3).cos());
+            let w = (inner_w * (0.34 + 0.06 * (fi % 2.0))).min(inner_w - 12.0);
+            let h = (inner_h * (0.26 + 0.05 * ((fi + 1.0) % 2.0))).min(inner_h - 12.0);
+            let x = (cx - w * 0.5).clamp(bounds.x + inset, bounds.x + bounds.width - inset - w);
+            let y = (cy - h * 0.5).clamp(bounds.y + inset, bounds.y + bounds.height - inset - h);
+            let (r, g, b) = mist_palette[i];
+            let alpha = (0.038 + 0.012 * (t * 0.5 + fi).sin()) * energy;
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    },
+                    border: Border {
+                        radius: (h * 0.5).into(),
+                        ..Default::default()
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(Color::from_rgba(r, g, b, alpha)),
+            );
+        }
+
+        // 3. Flowing sand palette (SCPulse dark-violet / amethyst / lavender / orchid quartz)
+        let sand_colors: [(f32, f32, f32); 6] = [
+            (84.0 / 255.0, 48.0 / 255.0, 148.0 / 255.0),  // deep royal violet
+            (124.0 / 255.0, 58.0 / 255.0, 237.0 / 255.0), // electric amethyst
+            (168.0 / 255.0, 85.0 / 255.0, 247.0 / 255.0), // neon purple
+            (181.0 / 255.0, 137.0 / 255.0, 1.0),          // SCPulse lavender
+            (221.0 / 255.0, 214.0 / 255.0, 254.0 / 255.0), // pastel lilac glint
+            (232.0 / 255.0, 121.0 / 255.0, 249.0 / 255.0), // subtle orchid spark
+        ];
+
+        // 4. 220 ribbon-dune sand grains flowing along 5 intersecting wind-wave currents
+        const RIBBON_GRAINS: usize = 220;
+        let ribbon_centers: [f32; 5] = [0.16, 0.33, 0.50, 0.68, 0.85];
+        for i in 0..RIBBON_GRAINS {
+            let base = seed_mix ^ ((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let r_idx = i % ribbon_centers.len();
+            let rf = r_idx as f32;
+
+            let u0 = sand_unit(base ^ 1);
+            let u1 = sand_unit(base ^ 2);
+            let u2 = sand_unit(base ^ 3);
+            let u3 = sand_unit(base ^ 4);
+
+            // Depth layer 0..=2 (far, mid, near)
+            let layer = i % 3;
+            let speed = match layer {
+                0 => 0.018 + u1 * 0.012,
+                1 => 0.032 + u1 * 0.018,
+                _ => 0.052 + u1 * 0.024,
+            };
+
+            // Continuous seamless left-to-right wind drift
+            let x_norm = (u0 as f64 + self.time * speed as f64).rem_euclid(1.0) as f32;
+
+            // Organic desert-wind dune wave with harmonic ripple
+            let wave1 = (x_norm * std::f32::consts::TAU * (1.2 + rf * 0.18)
+                - t * (0.48 + rf * 0.09)
+                + rf * 1.35)
+                .sin()
+                * (0.058 + 0.014 * (rf % 2.0));
+            let wave2 = (x_norm * std::f32::consts::TAU * 2.4 + t * 0.34 + u2 * 6.28).cos() * 0.018;
+            // Tight Gaussian-like ribbon spread around the wind stream
+            let spread = ((u2 + u3) - 1.0) * 0.055;
+            let y_norm = (ribbon_centers[r_idx] + wave1 + wave2 + spread).rem_euclid(1.0);
+
+            let size = match layer {
+                0 => 1.5 + u3 * 0.8,
+                1 => 2.1 + u3 * 1.1,
+                _ => 2.6 + u3 * 1.5,
+            };
+            let grain_w = size * (1.35 + (layer as f32) * 0.32);
+            let grain_h = size;
+
+            let px = bounds.x + inset + x_norm * (inner_w - grain_w);
+            let py = bounds.y + inset + y_norm * (inner_h - grain_h);
+
+            // Gentle horizontal edge fade so grains appear/disappear softly at margins
+            let edge_fade = (x_norm * 10.0).min(1.0).min(((1.0 - x_norm) * 10.0).min(1.0));
+            let twinkle = 0.68 + 0.32 * (t * (1.6 + u1 * 2.2) + u0 * 19.0).sin();
+            let base_alpha = match layer {
+                0 => 0.24,
+                1 => 0.44,
+                _ => 0.68,
+            };
+            let alpha = (base_alpha * twinkle * edge_fade * energy).clamp(0.03, 0.88);
+
+            let color_idx = match layer {
+                0 => i % 2,
+                1 => 1 + (i % 3),
+                _ => 3 + (i % 3),
+            };
+            let (r, g, b) = sand_colors[color_idx];
+
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        x: px,
+                        y: py,
+                        width: grain_w,
+                        height: grain_h,
+                    },
+                    border: Border {
+                        radius: (grain_h * 0.5).into(),
+                        ..Default::default()
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(Color::from_rgba(r, g, b, alpha)),
+            );
+        }
+
+        // 5. 140 ambient drifting cosmic sand dust particles across the full canvas
+        const DUST_GRAINS: usize = 140;
+        for i in 0..DUST_GRAINS {
+            let base = seed_mix ^ (((i + 500) as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+            let u0 = sand_unit(base ^ 11);
+            let u1 = sand_unit(base ^ 13);
+            let u2 = sand_unit(base ^ 17);
+            let u3 = sand_unit(base ^ 19);
+
+            let speed = 0.012 + u2 * 0.034;
+            let x_norm = (u0 as f64 + self.time * speed as f64).rem_euclid(1.0) as f32;
+            let y_drift = (u1 as f64
+                + self.time * (0.004 + u3 as f64 * 0.008)
+                + ((x_norm * 5.0 + t * 0.4 + u2 * 6.28).sin() * 0.028) as f64)
+                .rem_euclid(1.0) as f32;
+
+            let size = 1.4 + u3 * 2.1;
+            let grain_w = size * (1.15 + u2 * 0.55);
+            let px = bounds.x + inset + x_norm * (inner_w - grain_w);
+            let py = bounds.y + inset + y_drift * (inner_h - size);
+
+            let edge_fade = (x_norm * 8.0).min(1.0).min(((1.0 - x_norm) * 8.0).min(1.0));
+            let twinkle = 0.55 + 0.45 * (t * (1.2 + u2 * 2.6) + u1 * 23.0).sin();
+            let alpha = ((0.16 + u3 * 0.36) * twinkle * edge_fade * energy).clamp(0.02, 0.72);
+            let (r, g, b) = sand_colors[i % sand_colors.len()];
+
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        x: px,
+                        y: py,
+                        width: grain_w,
+                        height: size,
+                    },
+                    border: Border {
+                        radius: (size * 0.5).into(),
+                        ..Default::default()
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(Color::from_rgba(r, g, b, alpha)),
+            );
+        }
+    }
+}

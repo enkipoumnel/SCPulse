@@ -137,6 +137,15 @@ impl ScPulseUi {
                     .clamp(0.001, 0.05);
                 self.last_frame = Some(now);
 
+                if self.fullscreen_player {
+                    let bg_speed = if self.snapshot.status == PlaybackStatus::Playing {
+                        1.0
+                    } else {
+                        0.42
+                    };
+                    self.bg_time += (dt as f64) * bg_speed;
+                }
+
                 if self.snapshot.status == PlaybackStatus::Playing {
                     self.anim_phase = (self.anim_phase + dt * 3.6) % (std::f32::consts::TAU * 4.0);
                     self.pos_frac_ms += dt * 1000.0;

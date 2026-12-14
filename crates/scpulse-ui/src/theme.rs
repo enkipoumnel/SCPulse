@@ -90,6 +90,23 @@ pub fn panel_card(_theme: &Theme) -> container::Style {
     }
 }
 
+pub fn fullscreen_lyrics_card(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            11.0 / 255.0,
+            9.0 / 255.0,
+            18.0 / 255.0,
+            0.76,
+        ))),
+        border: Border {
+            color: Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.20),
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn card_box(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_SURFACE)),

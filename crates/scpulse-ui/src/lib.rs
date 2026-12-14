@@ -207,6 +207,7 @@ pub struct ScPulseUi {
     main_window: Option<window::Id>,
     pub(crate) window_width: f32,
     pub(crate) anim_phase: f32,
+    pub(crate) bg_time: f64,
     pub(crate) active_tab: ActiveTab,
     pub(crate) previous_tab: ActiveTab,
     pub(crate) list_page: usize,
@@ -289,6 +290,7 @@ impl ScPulseUi {
             main_window: None,
             window_width: 1280.0,
             anim_phase: 0.0,
+            bg_time: 0.0,
             active_tab: ActiveTab::Home,
             previous_tab: ActiveTab::Home,
             list_page: 0,
@@ -815,7 +817,9 @@ impl ScPulseUi {
 
             if self.is_smooth_scrolling {
                 subs.push(window::frames().map(Message::FrameTick));
-            } else if self.snapshot.status == PlaybackStatus::Playing && lyrics_visible {
+            } else if self.fullscreen_player
+                || (self.snapshot.status == PlaybackStatus::Playing && lyrics_visible)
+            {
                 subs.push(
                     iced::time::every(std::time::Duration::from_millis(16)).map(Message::FrameTick),
                 );

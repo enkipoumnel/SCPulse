@@ -3,7 +3,7 @@ use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{Message, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, row, text, vertical_space,
+    button, column, container, horizontal_space, row, stack, text, vertical_space,
 };
 use iced::{Alignment, Element, Length};
 use scpulse_core::{format_duration_ms, PlaybackStatus, RepeatMode};
@@ -228,23 +228,28 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .padding(20)
     .width(Length::FillPortion(5))
     .height(Length::Fill)
-    .style(theme::panel_card);
+    .style(theme::fullscreen_lyrics_card);
 
     let body = row![left_player, right_lyrics]
         .spacing(24)
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let fg = column![top_row, body]
-        .spacing(18)
-        .padding(24)
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let fg = container(
+        column![top_row, body]
+            .spacing(18)
+            .padding(24)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill);
 
-    container(fg)
+    let bg = widgets::sand_background(app.bg_time, is_playing, seed);
+
+    stack![bg, fg]
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::hero_gradient_box(seed))
         .into()
 }
 
