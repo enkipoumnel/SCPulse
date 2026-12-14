@@ -98,6 +98,9 @@ pub struct AppConfig {
     /// Enable Bass-Nation particles, cover pump, and shockwaves in Fullscreen Track view.
     #[serde(default = "default_true")]
     pub fullscreen_visualizer: bool,
+    /// Smooth crossfade duration between tracks in seconds (`0` = off, `1..=5` seconds).
+    #[serde(default = "default_crossfade_secs")]
+    pub crossfade_secs: u8,
 }
 
 fn default_true() -> bool {
@@ -106,6 +109,10 @@ fn default_true() -> bool {
 
 fn default_cache_max_mb() -> u32 {
     500
+}
+
+fn default_crossfade_secs() -> u8 {
+    3
 }
 
 impl Default for AppConfig {
@@ -128,6 +135,7 @@ impl Default for AppConfig {
             equalizer: EqSettings::default(),
             winter_mode: false,
             fullscreen_visualizer: true,
+            crossfade_secs: 3,
         }
     }
 }

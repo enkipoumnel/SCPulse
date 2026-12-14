@@ -176,15 +176,30 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
         },
     );
 
-    let controls = row![winter_btn, min_btn, max_btn, close_btn]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 0.0,
-            left: 4.0,
-        });
+    let mut controls = row![].spacing(4).align_y(Alignment::Center).padding(Padding {
+        top: 0.0,
+        right: 8.0,
+        bottom: 0.0,
+        left: 4.0,
+    });
+    if let Some((ref tag, ref url)) = app.available_update {
+        controls = controls.push(tip(
+            button(
+                text(format!("Обновление {tag}"))
+                    .size(11)
+                    .color(theme::ACCENT_BRIGHT),
+            )
+            .on_press(Message::OpenExternalUrl(url.clone()))
+            .padding([4, 9])
+            .style(theme::pill_subtle_button),
+            "Открыть страницу релиза на GitHub",
+        ));
+    }
+    controls = controls
+        .push(winter_btn)
+        .push(min_btn)
+        .push(max_btn)
+        .push(close_btn);
 
     row![drag_region, controls]
         .align_y(Alignment::Center)

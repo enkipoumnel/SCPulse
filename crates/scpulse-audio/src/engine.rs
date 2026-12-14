@@ -30,10 +30,12 @@ enum WorkerMsg {
         mime_type: String,
         start_ms: u64,
         record_to_cache: bool,
+        crossfade_ms: u32,
     },
     PlayLocalFile {
         path: PathBuf,
         mime_type: String,
+        crossfade_ms: u32,
     },
     Seek(u64),
     SetOutputDevice(Option<String>),
@@ -135,16 +137,22 @@ impl AudioEngine {
                     stream_handle: OutputStreamHandle,
                     preferred_device: Option<String>,
                     opened_device_name: Option<String>,
-                    active_sink: Option<Sink>,
+                    active_sink: Option<Arc<Sink>>,
                     active_cancel: Option<Arc<AtomicBool>>,
+                    fading_out_cancel: Option<Arc<AtomicBool>>,
                     current_stream: Option<(String, StreamProtocol, String)>,
                     current_local_file: Option<(PathBuf, String)>,
-                    current_linear_vol: f32,
+                    target_linear_vol: Arc<AtomicU32>,
+                    fade_gen: Arc<AtomicU64>,
                     shared_eq: Arc<SharedEqParams>,
                     bass_level: Arc<AtomicU32>,
                 }
 
                 impl WorkerState {
+                    fn current_linear_vol(&self) -> f32 {
+                        f32::from_bits(self.target_linear_vol.load(Ordering::Relaxed))
+                    }
+
                     fn ensure_output_device_fresh(&mut self) {
                         // When using System Default (`preferred_device == None`), automatically
                         // reopen WASAPI OutputStream if Windows switched default headphones/speakers
@@ -165,7 +173,15 @@ impl AudioEngine {
                         }
                     }
 
+                    fn stop_fading_out(&mut self) {
+                        if let Some(prev_fade_cancel) = self.fading_out_cancel.take() {
+                            prev_fade_cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+
                     fn stop_active(&mut self) {
+                        self.fade_gen.fetch_add(1, Ordering::Relaxed);
+                        self.stop_fading_out();
                         if let Some(prev_cancel) = self.active_cancel.take() {
                             prev_cancel.store(true, Ordering::Relaxed);
                         }
@@ -175,11 +191,50 @@ impl AudioEngine {
                         self.bass_level.store(0, Ordering::Relaxed);
                     }
 
+                    fn handoff_active_to_fade_out(
+                        &mut self,
+                        rt_handle: &tokio::runtime::Handle,
+                        crossfade_ms: u32,
+                    ) {
+                        self.stop_fading_out();
+                        let Some(prev_sink) = self.active_sink.take() else {
+                            return;
+                        };
+                        let prev_cancel = self.active_cancel.take();
+                        let abort_flag = Arc::new(AtomicBool::new(false));
+                        self.fading_out_cancel = Some(abort_flag.clone());
+                        let vol_atomic = self.target_linear_vol.clone();
+                        let duration_ms = crossfade_ms.clamp(250, 5_000) as f32;
+
+                        rt_handle.spawn(async move {
+                            let step_ms = 30u64;
+                            let steps = ((duration_ms / step_ms as f32).ceil() as u32).max(1);
+                            for step in 1..=steps {
+                                if abort_flag.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let t = (step as f32 / steps as f32).clamp(0.0, 1.0);
+                                // Equal-power cosine fade-out curve
+                                let gain = (t * std::f32::consts::FRAC_PI_2).cos().max(0.0);
+                                let base_vol =
+                                    perceptual_volume(f32::from_bits(vol_atomic.load(Ordering::Relaxed)));
+                                prev_sink.set_volume(base_vol * gain);
+                                tokio::time::sleep(std::time::Duration::from_millis(step_ms)).await;
+                            }
+                            if let Some(c) = prev_cancel {
+                                c.store(true, Ordering::Relaxed);
+                            }
+                            prev_sink.stop();
+                        });
+                    }
+
                     fn attach_sink(
                         &mut self,
+                        rt_handle: &tokio::runtime::Handle,
                         source: SymphoniaStreamSource,
                         cancel_flag: Arc<AtomicBool>,
                         start_paused: bool,
+                        crossfade_ms: u32,
                     ) {
                         self.ensure_output_device_fresh();
                         let sink_res = Sink::try_new(&self.stream_handle).or_else(|first_err| {
@@ -200,7 +255,14 @@ impl AudioEngine {
                         });
                         match sink_res {
                             Ok(sink) => {
-                                sink.set_volume(perceptual_volume(self.current_linear_vol));
+                                let sink = Arc::new(sink);
+                                let target_vol = perceptual_volume(self.current_linear_vol());
+                                let my_gen = self.fade_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                                if crossfade_ms > 0 && !start_paused {
+                                    sink.set_volume(0.0);
+                                } else {
+                                    sink.set_volume(target_vol);
+                                }
                                 sink.append(
                                     source.into_buffered(
                                         self.shared_eq.clone(),
@@ -211,6 +273,32 @@ impl AudioEngine {
                                     sink.pause();
                                 } else {
                                     sink.play();
+                                }
+                                if crossfade_ms > 0 && !start_paused {
+                                    let fade_sink = sink.clone();
+                                    let vol_atomic = self.target_linear_vol.clone();
+                                    let fade_gen = self.fade_gen.clone();
+                                    let duration_ms = crossfade_ms.clamp(250, 5_000) as f32;
+                                    rt_handle.spawn(async move {
+                                        let step_ms = 30u64;
+                                        let steps = ((duration_ms / step_ms as f32).ceil() as u32).max(1);
+                                        for step in 1..=steps {
+                                            if fade_gen.load(Ordering::Relaxed) != my_gen {
+                                                return;
+                                            }
+                                            let t = (step as f32 / steps as f32).clamp(0.0, 1.0);
+                                            // Equal-power sine fade-in curve (cos^2 + sin^2 = 1)
+                                            let gain = (t * std::f32::consts::FRAC_PI_2).sin();
+                                            let base_vol = perceptual_volume(f32::from_bits(
+                                                vol_atomic.load(Ordering::Relaxed),
+                                            ));
+                                            fade_sink.set_volume(base_vol * gain);
+                                            tokio::time::sleep(std::time::Duration::from_millis(
+                                                step_ms,
+                                            ))
+                                            .await;
+                                        }
+                                    });
                                 }
                                 self.active_sink = Some(sink);
                                 self.active_cancel = Some(cancel_flag);
@@ -247,9 +335,13 @@ impl AudioEngine {
                     opened_device_name: initial_opened_name,
                     active_sink: None,
                     active_cancel: None,
+                    fading_out_cancel: None,
                     current_stream: None,
                     current_local_file: None,
-                    current_linear_vol: initial_volume.clamp(0.0, 1.0),
+                    target_linear_vol: Arc::new(AtomicU32::new(
+                        initial_volume.clamp(0.0, 1.0).to_bits(),
+                    )),
+                    fade_gen: Arc::new(AtomicU64::new(0)),
                     shared_eq: worker_eq,
                     bass_level,
                 };
@@ -263,13 +355,17 @@ impl AudioEngine {
                             mime_type,
                             start_ms,
                             record_to_cache,
+                            crossfade_ms,
                         } => {
                             state.current_local_file = None;
                             state.current_stream =
                                 Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
-                            state.stop_active();
-
-                            position_ms.store(start_ms, Ordering::Relaxed);
+                            let do_crossfade = crossfade_ms > 0
+                                && state.active_sink.as_ref().is_some_and(|s| !s.is_paused());
+                            if !do_crossfade {
+                                state.stop_active();
+                                position_ms.store(start_ms, Ordering::Relaxed);
+                            }
                             track_finished.store(false, Ordering::Relaxed);
 
                             let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -308,21 +404,43 @@ impl AudioEngine {
                                 track_finished.clone(),
                                 track_finished_notify.clone(),
                             ) {
-                                Ok(source) => state.attach_sink(source, cancel_flag, false),
+                                Ok(source) => {
+                                    if do_crossfade {
+                                        state.handoff_active_to_fade_out(&rt_handle, crossfade_ms);
+                                        position_ms.store(start_ms, Ordering::Relaxed);
+                                    }
+                                    state.attach_sink(
+                                        &rt_handle,
+                                        source,
+                                        cancel_flag,
+                                        false,
+                                        if do_crossfade { crossfade_ms } else { 0 },
+                                    );
+                                }
                                 Err(err) => {
                                     error!("Stream decode initialization failed: {err}");
                                     cancel_flag.store(true, Ordering::Relaxed);
+                                    if do_crossfade {
+                                        state.stop_active();
+                                    }
                                     track_finished.store(true, Ordering::Relaxed);
                                     track_finished_notify.notify_one();
                                 }
                             }
                         }
-                        WorkerMsg::PlayLocalFile { path, mime_type } => {
+                        WorkerMsg::PlayLocalFile {
+                            path,
+                            mime_type,
+                            crossfade_ms,
+                        } => {
                             state.current_stream = None;
                             state.current_local_file = Some((path.clone(), mime_type.clone()));
-                            state.stop_active();
-
-                            position_ms.store(0, Ordering::Relaxed);
+                            let do_crossfade = crossfade_ms > 0
+                                && state.active_sink.as_ref().is_some_and(|s| !s.is_paused());
+                            if !do_crossfade {
+                                state.stop_active();
+                                position_ms.store(0, Ordering::Relaxed);
+                            }
                             track_finished.store(false, Ordering::Relaxed);
 
                             let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -339,13 +457,31 @@ impl AudioEngine {
                                         track_finished.clone(),
                                         track_finished_notify.clone(),
                                     ) {
-                                        Ok(source) => state.attach_sink(source, cancel_flag, false),
+                                        Ok(source) => {
+                                            if do_crossfade {
+                                                state.handoff_active_to_fade_out(
+                                                    &rt_handle,
+                                                    crossfade_ms,
+                                                );
+                                                position_ms.store(0, Ordering::Relaxed);
+                                            }
+                                            state.attach_sink(
+                                                &rt_handle,
+                                                source,
+                                                cancel_flag,
+                                                false,
+                                                if do_crossfade { crossfade_ms } else { 0 },
+                                            );
+                                        }
                                         Err(err) => {
                                             error!(
                                                 "Cached file decode failed ({}): {err}",
                                                 path.display()
                                             );
                                             let _ = std::fs::remove_file(&path);
+                                            if do_crossfade {
+                                                state.stop_active();
+                                            }
                                         }
                                     }
                                 }
@@ -395,7 +531,13 @@ impl AudioEngine {
                                         track_finished_notify.clone(),
                                     ) {
                                         Ok(source) => {
-                                            state.attach_sink(source, cancel_flag, was_paused)
+                                            state.attach_sink(
+                                                &rt_handle,
+                                                source,
+                                                cancel_flag,
+                                                was_paused,
+                                                0,
+                                            )
                                         }
                                         Err(err) => {
                                             error!("Local cache seek decode error: {err}");
@@ -452,7 +594,13 @@ impl AudioEngine {
                                                 );
                                             }
                                         }
-                                        state.attach_sink(source, cancel_flag, was_paused);
+                                        state.attach_sink(
+                                            &rt_handle,
+                                            source,
+                                            cancel_flag,
+                                            was_paused,
+                                            0,
+                                        );
                                     }
                                     Err(err) => {
                                         error!("Seek decode error: {err}");
@@ -477,9 +625,12 @@ impl AudioEngine {
                             track_finished.store(false, Ordering::Relaxed);
                         }
                         WorkerMsg::SetVolume(vol) => {
-                            state.current_linear_vol = vol.clamp(0.0, 1.0);
+                            let clamped = vol.clamp(0.0, 1.0);
+                            state
+                                .target_linear_vol
+                                .store(clamped.to_bits(), Ordering::Relaxed);
                             if let Some(sink) = &state.active_sink {
-                                sink.set_volume(perceptual_volume(state.current_linear_vol));
+                                sink.set_volume(perceptual_volume(clamped));
                             }
                         }
                         WorkerMsg::Shutdown => {
@@ -517,6 +668,7 @@ impl AudioEngine {
         protocol: StreamProtocol,
         mime_type: String,
         record_to_cache: bool,
+        crossfade_ms: u32,
     ) -> Result<(), AudioError> {
         self.tx
             .send(WorkerMsg::PlayStream {
@@ -526,13 +678,23 @@ impl AudioEngine {
                 mime_type,
                 start_ms: 0,
                 record_to_cache,
+                crossfade_ms,
             })
             .map_err(|_| AudioError::WorkerDisconnected)
     }
 
-    pub fn play_local_file(&self, path: PathBuf, mime_type: String) -> Result<(), AudioError> {
+    pub fn play_local_file(
+        &self,
+        path: PathBuf,
+        mime_type: String,
+        crossfade_ms: u32,
+    ) -> Result<(), AudioError> {
         self.tx
-            .send(WorkerMsg::PlayLocalFile { path, mime_type })
+            .send(WorkerMsg::PlayLocalFile {
+                path,
+                mime_type,
+                crossfade_ms,
+            })
             .map_err(|_| AudioError::WorkerDisconnected)
     }
 

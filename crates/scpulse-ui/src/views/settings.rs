@@ -244,10 +244,26 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
         );
     }
 
+    let crossfade_row = row![
+        text("Кроссфейд между треками:").size(13).color(theme::TEXT_MUTED),
+        crossfade_btn("Выкл", 0, app.config.crossfade_secs),
+        crossfade_btn("1 с", 1, app.config.crossfade_secs),
+        crossfade_btn("2 с", 2, app.config.crossfade_secs),
+        crossfade_btn("3 с", 3, app.config.crossfade_secs),
+        crossfade_btn("4 с", 4, app.config.crossfade_secs),
+        crossfade_btn("5 с", 5, app.config.crossfade_secs),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
     let audio_device_card = container(
         column![
-            text("Устройство вывода звука").size(16),
-            text("Направляйте музыку в наушники, колонки или виртуальный кабель для OBS/Discord.")
+            text("Звук, кроссфейд и устройство вывода").size(16),
+            text("Плавный переход между треками без резких пауз (отлично работает в «Моей волне»).")
+                .size(12)
+                .color(theme::TEXT_MUTED),
+            crossfade_row,
+            text("Устройство вывода звука (наушники, колонки или виртуальный кабель для OBS/Discord):")
                 .size(12)
                 .color(theme::TEXT_MUTED),
             device_list,
@@ -258,6 +274,53 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::card_box);
 
+    let current_ver = env!("CARGO_PKG_VERSION");
+    let mut update_actions = row![
+        button(text("Проверить обновления").size(12))
+            .on_press(Message::CheckForUpdates)
+            .padding([7, 14])
+            .style(theme::pill_subtle_button),
+        button(text("Страница GitHub").size(12))
+            .on_press(Message::OpenExternalUrl(
+                "https://github.com/enkipoumnel/SCPulse/releases".to_string(),
+            ))
+            .padding([7, 14])
+            .style(theme::subtle_button),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if let Some((ref tag, ref url)) = app.available_update {
+        update_actions = update_actions.push(
+            button(text(format!("Скачать {tag}")).size(12))
+                .on_press(Message::OpenExternalUrl(url.clone()))
+                .padding([7, 14])
+                .style(theme::hero_cta_button),
+        );
+    }
+
+    let mut about_col = column![
+        row![
+            text("О приложении и обновления").size(16),
+            horizontal_space(),
+            container(text(format!("SCPulse v{current_ver}")).size(11))
+                .padding([4, 10])
+                .style(theme::status_pill_accent),
+        ]
+        .align_y(Alignment::Center),
+        update_actions,
+    ]
+    .spacing(10);
+
+    if let Some(status) = &app.update_check_status {
+        about_col = about_col.push(text(status).size(12).color(theme::TEXT_SECONDARY));
+    }
+
+    let about_card = container(about_col)
+        .padding(16)
+        .width(Length::Fill)
+        .style(theme::card_box);
+
     widgets::smooth_scroll_area(
         scrollable(
             column![
@@ -267,6 +330,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 cache_card,
                 proxy_card,
                 gaming_card,
+                about_card,
             ]
             .spacing(12)
             .padding(Padding {
@@ -283,6 +347,22 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
         .style(theme::dark_scrollable),
         Message::SmoothWheel,
     )
+}
+
+pub(super) fn crossfade_btn<'a>(
+    label: &'a str,
+    target: u8,
+    current: u8,
+) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .on_press(Message::SetCrossfadeSecs(target))
+        .padding([5, 10])
+        .style(if target == current {
+            theme::primary_button
+        } else {
+            theme::subtle_button
+        })
+        .into()
 }
 
 pub(super) fn corner_btn<'a>(

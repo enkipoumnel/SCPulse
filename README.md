@@ -18,7 +18,8 @@
 - **Winter Mode (Snowfall)** — 1-click snowflake toggle in the titlebar & Settings for gentle mouse-transparent falling snow across the UI with frosty ice-blue accents.
 - **Personal SoundCloud Hub** — Likes (preserving local likes across syncs), Playlists, Stream feed, «Моя волна» recommendations, «Для вас» genre/mood mixes, clickable Artist Profiles, and Favorite/Followed Artists.
 - **Persistent Zero-RAM Auth** — isolated Chromium login profile (`0 MB` left in RAM after closing) with silent headless token refresh so you never have to re-login manually.
-- **High-Priority Audio Engine** — pure-Rust `Symphonia` streaming decoder (160 kbps AAC HQ prioritized), 3-second PCM buffer, elevated audio thread priority (zero Alt+Tab stutters), sample-accurate HLS seeking, and optional LRU offline disk cache.
+- **High-Priority Audio Engine & Smooth Crossfade** — pure-Rust `Symphonia` streaming decoder (160 kbps AAC HQ prioritized), equal-power **Crossfade (1–5 s)** between tracks, 3-second PCM buffer, elevated audio thread priority (zero Alt+Tab stutters), sample-accurate HLS seeking, and optional LRU offline disk cache.
+- **Unobtrusive Update Checker** — checks GitHub Releases silently on startup and offers 1-click download when a new version is out.
 - **Game Mode & Cross-Platform OS Integrations**:
   - **Windows:** Single-instance Win32 Mutex guard, custom dark-purple System Tray menu, Global Gaming Hotkeys (`Ctrl+Alt+Space/Arrows/L`), Windows SMTC (`Win+G` Game Bar & media keys), Click-Through Borderless OSD toast, Discord Rich Presence, Autostart.
   - **Linux:** Native Wayland/X11 GUI (`iced` Vulkan/tiny-skia), ALSA/PipeWire audio, `notify-send` desktop OSD toasts, Discord Rich Presence, XDG autostart (`~/.config/autostart/scpulse.desktop`), `0600` token storage, and `.desktop` launcher + 256×256 icon (`linux/install.sh`).
@@ -26,6 +27,7 @@
 ## Quick Start
 
 ### Windows
+Download the ready-to-run **`SCPulse.exe`** from [GitHub Releases](https://github.com/enkipoumnel/SCPulse/releases/latest) (no Rust or dependencies required), or build from source:
 ```powershell
 cargo build --release -p scpulse-app
 .\target\release\scpulse.exe

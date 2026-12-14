@@ -164,6 +164,9 @@ pub enum Message {
     ToggleAutostart(bool),
     ToggleWinterMode(bool),
     ToggleFullscreenVisualizer(bool),
+    SetCrossfadeSecs(u8),
+    CheckForUpdates,
+    UpdateCheckFinished(Option<(String, String)>, bool),
 
     // Real-time 5-band Equalizer
     ToggleEqualizer(bool),
@@ -276,6 +279,8 @@ pub struct ScPulseUi {
     pub(crate) pending_captcha: Option<(String, u64, bool)>,
     pub(crate) confirm_logout: bool,
     pub(crate) confirm_clear_cache: bool,
+    pub(crate) available_update: Option<(String, String)>,
+    pub(crate) update_check_status: Option<String>,
 
     pub(crate) snapshot: PlayerSnapshot,
     pub(crate) display_position_ms: u64,
@@ -361,6 +366,8 @@ impl ScPulseUi {
             pending_captcha: None,
             confirm_logout: false,
             confirm_clear_cache: false,
+            available_update: None,
+            update_check_status: None,
             snapshot: PlayerSnapshot {
                 volume: initial_vol,
                 ..Default::default()
@@ -381,7 +388,12 @@ impl ScPulseUi {
             .user_avatar_url
             .map(|url| app.fetch_user_avatar(url))
             .unwrap_or_else(Task::none);
-        let init_tasks = Task::batch([prefetch, avatar_task]);
+        let update_client = app.media_http.clone();
+        let update_task = Task::perform(
+            media::fetch_latest_github_release(update_client),
+            |res| Message::UpdateCheckFinished(res, false),
+        );
+        let init_tasks = Task::batch([prefetch, avatar_task, update_task]);
 
         if start_minimized {
             (app, init_tasks)

@@ -26,6 +26,14 @@ impl CoreController {
     }
 
     pub(super) async fn advance_next(&mut self, manual_skip: bool) {
+        self.advance_next_with_crossfade(manual_skip, 0).await;
+    }
+
+    pub(super) async fn advance_next_with_crossfade(
+        &mut self,
+        manual_skip: bool,
+        crossfade_ms: u32,
+    ) {
         if self.queue.is_empty() {
             return;
         }
@@ -40,19 +48,19 @@ impl CoreController {
                 next_idx = (next_idx + 1) % self.queue.len();
             }
             self.queue_index = next_idx;
-            self.start_current_track().await;
+            self.start_current_track_with_crossfade(crossfade_ms).await;
             return;
         }
 
         if self.queue_index + 1 < self.queue.len() {
             self.queue_index += 1;
-            self.start_current_track().await;
+            self.start_current_track_with_crossfade(crossfade_ms).await;
             return;
         }
 
         if self.repeat == RepeatMode::All {
             self.queue_index = 0;
-            self.start_current_track().await;
+            self.start_current_track_with_crossfade(crossfade_ms).await;
             return;
         }
 
@@ -80,7 +88,7 @@ impl CoreController {
                         self.queue.extend(fresh);
                         self.emit_queue();
                         self.queue_index = next_idx;
-                        self.start_current_track().await;
+                        self.start_current_track_with_crossfade(crossfade_ms).await;
                         return;
                     }
                 }
@@ -94,14 +102,20 @@ impl CoreController {
     }
 
     pub(super) async fn start_current_track(&mut self) {
+        self.start_current_track_with_crossfade(0).await;
+    }
+
+    pub(super) async fn start_current_track_with_crossfade(&mut self, crossfade_ms: u32) {
         self.playback_gen = self.playback_gen.wrapping_add(1);
         let current_gen = self.playback_gen;
         let Some(track) = self.queue.get(self.queue_index).cloned() else {
             return;
         };
 
-        self.status = PlaybackStatus::Buffering;
-        self.emit_snapshot();
+        if crossfade_ms == 0 {
+            self.status = PlaybackStatus::Buffering;
+            self.emit_snapshot();
+        }
 
         // 1) Zero-Ping Offline Cache fast path: instant playback from disk with 0 network requests!
         if self.config.offline_cache_enabled {
@@ -109,7 +123,7 @@ impl CoreController {
                 info!("Playing '{}' from local zero-ping audio cache", track.title);
                 if let Some(audio) = &self.audio {
                     if audio
-                        .play_local_file(cached_path, cached_mime.to_string())
+                        .play_local_file(cached_path, cached_mime.to_string(), crossfade_ms)
                         .is_ok()
                     {
                         self.on_track_playback_started(&track);
@@ -130,6 +144,7 @@ impl CoreController {
                         resolved.protocol,
                         resolved.mime_type,
                         self.config.offline_cache_enabled,
+                        crossfade_ms,
                     ) {
                         error!("Audio playback error: {err}");
                         let _ = self.event_tx.send(CoreEvent::Error(err.to_string()));

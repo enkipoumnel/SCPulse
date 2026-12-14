@@ -930,6 +930,44 @@ impl ScPulseUi {
                     .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));
                 Task::none()
             }
+            Message::SetCrossfadeSecs(secs) => {
+                self.config.crossfade_secs = secs.min(5);
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));
+                Task::none()
+            }
+            Message::CheckForUpdates => {
+                self.update_check_status = Some("Проверяем обновления...".into());
+                let client = self.media_http.clone();
+                Task::perform(media::fetch_latest_github_release(client), |res| {
+                    Message::UpdateCheckFinished(res, true)
+                })
+            }
+            Message::UpdateCheckFinished(res, manual) => {
+                let current_ver = env!("CARGO_PKG_VERSION");
+                match res {
+                    Some((tag, url)) if media::is_newer_version(&tag, current_ver) => {
+                        self.available_update = Some((tag.clone(), url));
+                        self.update_check_status = Some(format!("Доступна новая версия {tag}!"));
+                    }
+                    Some((tag, _)) => {
+                        self.available_update = None;
+                        if manual {
+                            self.update_check_status = Some(format!(
+                                "У вас установлена последняя версия (v{current_ver}, релиз {tag})."
+                            ));
+                        }
+                    }
+                    None => {
+                        if manual {
+                            self.update_check_status =
+                                Some("Не удалось проверить обновления (нет сети или лимит GitHub).".into());
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::ToggleOfflineCache(v) => {
                 self.config.offline_cache_enabled = v;
                 let _ = self

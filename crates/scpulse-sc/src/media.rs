@@ -451,9 +451,73 @@ fn parse_lrclib_item(item: LrcLibResponse) -> LyricsState {
     LyricsState::NotFound
 }
 
+#[derive(Debug, Deserialize)]
+struct GithubReleaseResponse {
+    tag_name: Option<String>,
+    html_url: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+/// Silently queries GitHub Releases for the latest published SCPulse version.
+/// Returns `Some((tag_name, html_url))` on success, or `None` when offline / rate-limited.
+pub async fn fetch_latest_github_release(client: MediaHttpClient) -> Option<(String, String)> {
+    let resp = client
+        .get("https://api.github.com/repos/enkipoumnel/SCPulse/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let parsed = resp.json::<GithubReleaseResponse>().await.ok()?;
+    if parsed.draft || parsed.prerelease {
+        return None;
+    }
+    let tag = parsed.tag_name?.trim().to_string();
+    let url = parsed.html_url?.trim().to_string();
+    if tag.is_empty() || !url.starts_with("https://github.com/") {
+        return None;
+    }
+    Some((tag, url))
+}
+
+/// Returns `true` when `latest_tag` (e.g. `"v0.3.0"`) is strictly newer than `current_ver` (e.g. `"0.2.0"`).
+pub fn is_newer_version(latest_tag: &str, current_ver: &str) -> bool {
+    let parse_triple = |raw: &str| -> Option<(u32, u32, u32)> {
+        let clean = raw
+            .trim()
+            .trim_start_matches('v')
+            .trim_start_matches('V')
+            .split('-')
+            .next()?;
+        let mut parts = clean.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse_triple(latest_tag), parse_triple(current_ver)) {
+        (Some(latest), Some(cur)) => latest > cur,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod genius_tests {
     use super::*;
+
+    #[test]
+    fn compares_semver_release_tags_correctly() {
+        assert!(is_newer_version("v0.2.1", "0.2.0"));
+        assert!(is_newer_version("v1.0.0", "0.9.9"));
+        assert!(!is_newer_version("v0.2.0", "0.2.0"));
+        assert!(!is_newer_version("v0.1.9", "0.2.0"));
+    }
 
     #[test]
     fn extracts_genius_lyrics_html_cleanly() {
