@@ -3,9 +3,9 @@ use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{Message, ScPulseUi};
 use iced::widget::{
-    button, column, container, horizontal_space, row, stack, text, vertical_space,
+    button, column, container, horizontal_space, image, row, stack, text, vertical_space,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Color, ContentFit, Element, Length};
 use scpulse_core::{format_duration_ms, PlaybackStatus, RepeatMode};
 
 pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
@@ -41,6 +41,13 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         0.0
     };
     let is_playing = app.snapshot.status == PlaybackStatus::Playing;
+    let accent = app.cover_accent_for(seed);
+    let accent_bright = Color::from_rgb(
+        (accent.r + (1.0 - accent.r) * 0.30).clamp(0.0, 1.0),
+        (accent.g + (1.0 - accent.g) * 0.30).clamp(0.0, 1.0),
+        (accent.b + (1.0 - accent.b) * 0.30).clamp(0.0, 1.0),
+    );
+    let blurred_bg = app.blurred_artwork_for(seed);
 
     let top_row = row![
         button(
@@ -57,7 +64,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         horizontal_space(),
         container(text("Трек во весь экран • Live Lyrics").size(11))
             .padding([5, 12])
-            .style(theme::status_pill_accent),
+            .style(theme::status_pill_custom(accent)),
     ]
     .align_y(Alignment::Center);
 
@@ -70,7 +77,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     );
 
     let full_wave: Element<'_, Message> = if duration_ms > 0 {
-        widgets::interactive_waveform(
+        widgets::interactive_waveform_accent(
             seed,
             real_wf,
             progress,
@@ -80,6 +87,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             72,
             48.0,
             duration_ms,
+            Some(accent),
             Message::SeekDragging,
             Message::SeekCommit,
         )
@@ -116,7 +124,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             IconKind::Shuffle,
             15.0,
             if app.snapshot.shuffle {
-                theme::ACCENT_BRIGHT
+                accent_bright
             } else {
                 theme::TEXT_MUTED
             },
@@ -147,7 +155,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         .width(Length::Fixed(52.0))
         .height(Length::Fixed(52.0))
         .padding(0)
-        .style(theme::play_circle_button),
+        .style(theme::play_circle_button_accent(accent)),
         button(widgets::icon(IconKind::Next, 17.0, theme::TEXT_PRIMARY))
             .on_press(Message::Next)
             .padding(8)
@@ -156,7 +164,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             IconKind::Repeat,
             15.0,
             if app.snapshot.repeat != RepeatMode::Off {
-                theme::ACCENT_BRIGHT
+                accent_bright
             } else {
                 theme::TEXT_MUTED
             },
@@ -174,7 +182,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             },
             15.0,
             if liked {
-                theme::ACCENT_BRIGHT
+                accent_bright
             } else {
                 theme::TEXT_MUTED
             },
@@ -217,7 +225,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     let right_lyrics = container(
         column![
             row![
-                text("Live Lyrics").size(14).color(theme::ACCENT_BRIGHT),
+                text("Live Lyrics").size(14).color(accent_bright),
                 horizontal_space(),
             ],
             build_lyrics_body(app, true),
@@ -228,7 +236,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .padding(20)
     .width(Length::FillPortion(5))
     .height(Length::Fill)
-    .style(theme::fullscreen_lyrics_card);
+    .style(theme::fullscreen_lyrics_card_accent(accent));
 
     let body = row![left_player, right_lyrics]
         .spacing(24)
@@ -245,12 +253,29 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let bg = widgets::sand_background(app.bg_time, is_playing, seed);
+    let sand_layer = widgets::sand_background(
+        app.bg_time,
+        is_playing,
+        seed,
+        Some(accent),
+        blurred_bg.is_some(),
+    );
 
-    stack![bg, fg]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    if let Some(bg_handle) = blurred_bg {
+        let blurred_layer = image(bg_handle.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Fill);
+        stack![blurred_layer, sand_layer, fg]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        stack![sand_layer, fg]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
 }
 
 // ── Settings View ────────────────────────────────────────────────────────────

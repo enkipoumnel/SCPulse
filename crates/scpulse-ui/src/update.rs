@@ -118,7 +118,7 @@ impl ScPulseUi {
             }
             Message::UiCommand(UiWindowCommand::OpenOrFocus) => {
                 if let Some(id) = self.main_window {
-                    window::gain_focus(id)
+                    Task::batch([window::minimize(id, false), window::gain_focus(id)])
                 } else {
                     let (id, open_task) = open_main_window();
                     self.main_window = Some(id);

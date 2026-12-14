@@ -39,7 +39,7 @@ fn main() -> Result<()> {
 }
 
 fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Result<()> {
-    if !start_minimized && scpulse_os::focus_existing_instance() {
+    if scpulse_os::focus_existing_instance(!start_minimized) {
         return Ok(());
     }
     let db = LocalDb::open_default()?;

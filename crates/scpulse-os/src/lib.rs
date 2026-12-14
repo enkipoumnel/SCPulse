@@ -70,20 +70,47 @@ mod platform {
         }
     }
 
-    /// If another SCPulse instance is already running (e.g. hidden in System Tray / Game Mode),
-    /// asks it to reopen & focus its window and returns `true` so the new process can exit cleanly.
-    pub fn focus_existing_instance() -> bool {
-        let class_name = to_wide("SCPulseHostClass");
-        // SAFETY: `class_name` is a valid NUL-terminated UTF-16 string; `FindWindowW` and
-        // `PostMessageW` are thread-safe Win32 calls.
-        unsafe {
-            let existing = FindWindowW(class_name.as_ptr(), null());
-            if !existing.is_null() {
-                PostMessageW(existing, WM_COMMAND, tray::MENU_OPEN_UI, 0);
-                return true;
-            }
+    /// Acquires a per-session Win32 Named Mutex so two SCPulse processes can never race on
+    /// startup and open duplicate windows. If another instance is already running, optionally
+    /// asks it to reopen & focus its window and returns `true` so the new process exits cleanly.
+    pub fn focus_existing_instance(focus_if_running: bool) -> bool {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        extern "system" {
+            fn CreateMutexW(
+                lp_mutex_attributes: *const core::ffi::c_void,
+                b_initial_owner: i32,
+                lp_name: *const u16,
+            ) -> isize;
+            fn GetLastError() -> u32;
         }
-        false
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        static MUTEX_HANDLE: AtomicUsize = AtomicUsize::new(0);
+
+        let mutex_name = to_wide("Local\\SCPulse_SingleInstance_Mutex_v1");
+        let class_name = to_wide("SCPulseHostClass");
+
+        // SAFETY: `mutex_name` and `class_name` are valid NUL-terminated UTF-16 strings;
+        // `CreateMutexW`, `GetLastError`, `FindWindowW`, and `PostMessageW` are thread-safe Win32 APIs.
+        unsafe {
+            let handle = CreateMutexW(null(), 0, mutex_name.as_ptr());
+            let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            if !already_exists && handle != 0 {
+                MUTEX_HANDLE.store(handle as usize, Ordering::Relaxed);
+                return false;
+            }
+            if focus_if_running {
+                // Retry briefly in case the primary instance is still initializing its host window
+                for _ in 0..10 {
+                    let existing = FindWindowW(class_name.as_ptr(), null());
+                    if !existing.is_null() {
+                        PostMessageW(existing, WM_COMMAND, tray::MENU_OPEN_UI, 0);
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            already_exists
+        }
     }
 
     pub fn spawn_os_integrations(
@@ -439,7 +466,7 @@ mod platform {
         OsIntegrationGuard
     }
 
-    pub fn focus_existing_instance() -> bool {
+    pub fn focus_existing_instance(_focus_if_running: bool) -> bool {
         false
     }
 }

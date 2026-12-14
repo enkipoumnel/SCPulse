@@ -54,6 +54,13 @@ pub enum RightPanelMode {
 }
 
 #[derive(Debug, Clone)]
+pub struct HdArtworkBundle {
+    pub handle: image::Handle,
+    pub blurred: Option<image::Handle>,
+    pub accent: iced::Color,
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
     WindowOpened(window::Id),
     WindowCloseRequested(window::Id),
@@ -70,7 +77,7 @@ pub enum Message {
 
     // Async Media Hydration
     ArtworkLoaded(u64, Option<image::Handle>),
-    HdArtworkLoaded(u64, Option<image::Handle>),
+    HdArtworkLoaded(u64, Option<HdArtworkBundle>),
     ArtistAvatarLoaded(u64, Option<image::Handle>),
     UserAvatarLoaded(Option<image::Handle>),
     WaveformLoaded(u64, Option<Vec<f32>>),
@@ -233,7 +240,7 @@ pub struct ScPulseUi {
 
     pub(crate) artwork_cache: HashMap<u64, image::Handle>,
     artwork_requested: HashSet<u64>,
-    pub(crate) current_hd_artwork: Option<(u64, image::Handle)>,
+    pub(crate) current_hd_artwork: Option<(u64, HdArtworkBundle)>,
     pub(crate) artist_profile: Option<ArtistProfile>,
     pub(crate) artist_loading: bool,
     pub(crate) artist_loading_name: Option<String>,
@@ -637,12 +644,30 @@ impl ScPulseUi {
     }
 
     pub(crate) fn hd_artwork_for(&self, track_id: u64) -> Option<&image::Handle> {
-        if let Some((hd_id, ref handle)) = self.current_hd_artwork {
+        if let Some((hd_id, ref bundle)) = self.current_hd_artwork {
             if hd_id == track_id {
-                return Some(handle);
+                return Some(&bundle.handle);
             }
         }
         self.artwork_cache.get(&track_id)
+    }
+
+    pub(crate) fn blurred_artwork_for(&self, track_id: u64) -> Option<&image::Handle> {
+        if let Some((hd_id, ref bundle)) = self.current_hd_artwork {
+            if hd_id == track_id {
+                return bundle.blurred.as_ref();
+            }
+        }
+        None
+    }
+
+    pub(crate) fn cover_accent_for(&self, track_id: u64) -> iced::Color {
+        if let Some((hd_id, ref bundle)) = self.current_hd_artwork {
+            if hd_id == track_id {
+                return bundle.accent;
+            }
+        }
+        theme::ACCENT
     }
 
     pub(crate) fn fetch_user_avatar(&self, avatar_url: String) -> Task<Message> {
@@ -732,7 +757,7 @@ impl ScPulseUi {
             async move {
                 media::fetch_hd_artwork_bytes(client, id, url)
                     .await
-                    .map(image::Handle::from_bytes)
+                    .map(build_hd_artwork_bundle)
             },
             move |res| Message::HdArtworkLoaded(id, res),
         )
@@ -851,6 +876,101 @@ fn open_main_window() -> (window::Id, Task<window::Id>) {
 fn make_scpulse_window_icon() -> Option<window::Icon> {
     let size = scpulse_core::icon::ICON_SIZE as u32;
     window::icon::from_rgba(scpulse_core::icon::icon_rgba(), size, size).ok()
+}
+
+/// Decodes HD album art bytes once off the UI thread to produce:
+/// 1) the crisp original `image::Handle`,
+/// 2) a smooth 96x96 Gaussian-blurred dark backdrop for Fullscreen Live Lyrics (~36 KB RAM), and
+/// 3) a vibrant dominant accent `Color` tuned for high contrast on dark surfaces.
+fn build_hd_artwork_bundle(bytes: iced::advanced::image::Bytes) -> HdArtworkBundle {
+    let handle = image::Handle::from_bytes(bytes.clone());
+    let Ok(dyn_img) = ::image::load_from_memory(&bytes) else {
+        return HdArtworkBundle {
+            handle,
+            blurred: None,
+            accent: theme::ACCENT,
+        };
+    };
+
+    // 1. Dominant vibrant accent extraction from 32x32 sample
+    let tiny = dyn_img
+        .resize_exact(32, 32, ::image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut buckets = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 12]; // (w_sum, r_sum, g_sum, b_sum)
+    for p in tiny.pixels() {
+        let r = p[0] as f32 / 255.0;
+        let g = p[1] as f32 / 255.0;
+        let b = p[2] as f32 / 255.0;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let delta = max_c - min_c;
+        let lum = (max_c + min_c) * 0.5;
+        if delta < 0.08 || !(0.08..=0.92).contains(&lum) {
+            continue;
+        }
+        let sat = delta / (1.0 - (2.0 * lum - 1.0).abs()).max(0.001);
+        let hue_deg = if (max_c - r).abs() < 1e-5 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max_c - g).abs() < 1e-5 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        let b_idx = ((hue_deg / 30.0) as usize).min(11);
+        let weight = sat * sat * (1.0 - (lum - 0.52).abs() * 1.3).max(0.15);
+        buckets[b_idx].0 += weight;
+        buckets[b_idx].1 += r * weight;
+        buckets[b_idx].2 += g * weight;
+        buckets[b_idx].3 += b * weight;
+    }
+
+    let best = buckets
+        .iter()
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .copied()
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+
+    let accent = if best.0 > 0.5 {
+        let r = best.1 / best.0;
+        let g = best.2 / best.0;
+        let b = best.3 / best.0;
+        // Lift luminance into a vivid, readable UI accent range while preserving true hue
+        let max_c = r.max(g).max(b).max(0.001);
+        let min_c = r.min(g).min(b);
+        let scale = (0.95 / max_c).clamp(1.0, 2.2);
+        let nr = (r * scale).clamp(0.0, 1.0);
+        let ng = (g * scale).clamp(0.0, 1.0);
+        let nb = (b * scale).clamp(0.0, 1.0);
+        // Gentle pastel lift so dark blues/reds stay legible on obsidian black
+        let lift = if (max_c - min_c) > 0.25 { 0.16 } else { 0.22 };
+        iced::Color::from_rgb(
+            (nr + (1.0 - nr) * lift).clamp(0.25, 1.0),
+            (ng + (1.0 - ng) * lift).clamp(0.25, 1.0),
+            (nb + (1.0 - nb) * lift).clamp(0.25, 1.0),
+        )
+    } else {
+        theme::ACCENT
+    };
+
+    // 2. Smooth 96x96 Gaussian-blurred dark backdrop (36 KB RAM, stretched smoothly by Vulkan)
+    let small = dyn_img
+        .resize_exact(96, 96, ::image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    let mut blurred_img = ::image::imageops::blur(&small, 7.5);
+    for p in blurred_img.pixels_mut() {
+        // Darken & slightly boost chroma so the blurred cover glows richly behind white lyrics
+        p[0] = ((p[0] as f32) * 0.44) as u8;
+        p[1] = ((p[1] as f32) * 0.44) as u8;
+        p[2] = ((p[2] as f32) * 0.44) as u8;
+        p[3] = 255;
+    }
+    let blurred = Some(image::Handle::from_rgba(96, 96, blurred_img.into_raw()));
+
+    HdArtworkBundle {
+        handle,
+        blurred,
+        accent,
+    }
 }
 
 fn core_events_subscription(tx: broadcast::Sender<CoreEvent>) -> Subscription<Message> {

@@ -10,6 +10,7 @@ use iced::{
 };
 use std::sync::OnceLock;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub enum IconKind {
     Home,
@@ -273,6 +274,7 @@ pub fn waveform<'a, M: Clone + 'a>(
         anim_phase,
         bar_count: bar_count.clamp(20, 140),
         height,
+        accent: None,
         seek: None,
     })
 }
@@ -293,6 +295,37 @@ pub fn interactive_waveform<'a, M: Clone + 'a>(
     on_drag: fn(f32) -> M,
     on_commit: M,
 ) -> Element<'a, M> {
+    interactive_waveform_accent(
+        seed,
+        real_samples,
+        progress,
+        is_active,
+        is_playing,
+        anim_phase,
+        bar_count,
+        height,
+        duration_ms,
+        None,
+        on_drag,
+        on_commit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn interactive_waveform_accent<'a, M: Clone + 'a>(
+    seed: u64,
+    real_samples: Option<&'a [f32]>,
+    progress: f32,
+    is_active: bool,
+    is_playing: bool,
+    anim_phase: f32,
+    bar_count: usize,
+    height: f32,
+    duration_ms: u64,
+    accent: Option<Color>,
+    on_drag: fn(f32) -> M,
+    on_commit: M,
+) -> Element<'a, M> {
     Element::new(WaveformWidget {
         seed,
         real_samples,
@@ -302,6 +335,7 @@ pub fn interactive_waveform<'a, M: Clone + 'a>(
         anim_phase,
         bar_count: bar_count.clamp(20, 140),
         height,
+        accent,
         seek: (duration_ms > 0).then_some(WaveformSeek {
             duration_ms: duration_ms as f32,
             on_drag,
@@ -330,6 +364,7 @@ struct WaveformWidget<'a, M> {
     anim_phase: f32,
     bar_count: usize,
     height: f32,
+    accent: Option<Color>,
     seek: Option<WaveformSeek<M>>,
 }
 
@@ -497,13 +532,25 @@ where
             let x = start_x + (i as f32) * step;
             let y = bounds.y + (bounds.height - bar_h) * 0.5;
 
+            let accent_base = self.accent.unwrap_or(theme::ACCENT);
+            let accent_bright = Color::from_rgb(
+                (accent_base.r + (1.0 - accent_base.r) * 0.25).clamp(0.0, 1.0),
+                (accent_base.g + (1.0 - accent_base.g) * 0.25).clamp(0.0, 1.0),
+                (accent_base.b + (1.0 - accent_base.b) * 0.25).clamp(0.0, 1.0),
+            );
+            let accent_soft = Color::from_rgb(
+                (accent_base.r + (1.0 - accent_base.r) * 0.50).clamp(0.0, 1.0),
+                (accent_base.g + (1.0 - accent_base.g) * 0.50).clamp(0.0, 1.0),
+                (accent_base.b + (1.0 - accent_base.b) * 0.50).clamp(0.0, 1.0),
+            );
+
             let color = if self.is_active && i <= played_cutoff {
                 if i == played_cutoff {
-                    theme::ACCENT_SOFT
+                    accent_soft
                 } else if i % 3 == 0 {
-                    theme::ACCENT_BRIGHT
+                    accent_bright
                 } else {
-                    theme::ACCENT
+                    accent_base
                 }
             } else {
                 unplayed_color
@@ -881,17 +928,21 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for SmoothScrollA
     }
 }
 
-/// Zero-allocation animated obsidian-black & flowing violet sand background for Fullscreen Player.
-/// Uses batched native `fill_quad` calls (<0.1ms/frame on Vulkan, 0 extra RAM).
+/// Zero-allocation animated flowing sand overlay for Fullscreen Player.
+/// Tints all sand grains with the track's cover accent color and blends seamlessly over a blurred cover.
 pub fn sand_background<'a, Message: 'a>(
     time: f64,
     is_playing: bool,
     seed: u64,
+    accent: Option<Color>,
+    has_blurred_bg: bool,
 ) -> Element<'a, Message> {
     Element::new(SandBackground {
         time,
         is_playing,
         seed,
+        accent,
+        has_blurred_bg,
     })
 }
 
@@ -899,6 +950,8 @@ struct SandBackground {
     time: f64,
     is_playing: bool,
     seed: u64,
+    accent: Option<Color>,
+    has_blurred_bg: bool,
 }
 
 #[inline]
@@ -945,18 +998,24 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
             return;
         }
 
-        // 1. Deep obsidian black base with subtle violet frame
+        // 1. Dark base (translucent obsidian scrim when blurred cover is behind, opaque black otherwise)
+        let accent_c = self.accent.unwrap_or(theme::ACCENT);
+        let bg_color = if self.has_blurred_bg {
+            Color::from_rgba(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0, 0.36)
+        } else {
+            Color::from_rgb(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0)
+        };
         renderer.fill_quad(
             Quad {
                 bounds,
                 border: Border {
-                    color: theme::BORDER_CARD,
+                    color: Color::from_rgba(accent_c.r, accent_c.g, accent_c.b, 0.28),
                     width: 1.0,
                     radius: 16.0.into(),
                 },
                 ..Quad::default()
             },
-            Background::Color(Color::from_rgb(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0)),
+            Background::Color(bg_color),
         );
 
         let t = self.time as f32;
@@ -966,14 +1025,22 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
         let inner_w = (bounds.width - inset * 2.0).max(1.0);
         let inner_h = (bounds.height - inset * 2.0).max(1.0);
 
-        // 2. Flowing sand palette (SCPulse dark-violet / amethyst / lavender / orchid quartz)
+        // 2. Flowing sand palette derived from the current track's cover accent color
+        let (ar, ag, ab) = (accent_c.r, accent_c.g, accent_c.b);
+        let mix_white = |k: f32| {
+            (
+                (ar + (1.0 - ar) * k).clamp(0.0, 1.0),
+                (ag + (1.0 - ag) * k).clamp(0.0, 1.0),
+                (ab + (1.0 - ab) * k).clamp(0.0, 1.0),
+            )
+        };
         let sand_colors: [(f32, f32, f32); 6] = [
-            (84.0 / 255.0, 48.0 / 255.0, 148.0 / 255.0),  // deep royal violet
-            (124.0 / 255.0, 58.0 / 255.0, 237.0 / 255.0), // electric amethyst
-            (168.0 / 255.0, 85.0 / 255.0, 247.0 / 255.0), // neon purple
-            (181.0 / 255.0, 137.0 / 255.0, 1.0),          // SCPulse lavender
-            (221.0 / 255.0, 214.0 / 255.0, 254.0 / 255.0), // pastel lilac glint
-            (232.0 / 255.0, 121.0 / 255.0, 249.0 / 255.0), // subtle orchid spark
+            (ar * 0.55, ag * 0.55, ab * 0.55), // deep shade
+            (ar * 0.78, ag * 0.78, ab * 0.78), // rich mid
+            (ar, ag, ab),                      // primary cover accent
+            mix_white(0.28),                   // bright highlight
+            mix_white(0.58),                   // pastel glint
+            mix_white(0.78),                   // sparkling quartz crystal
         ];
 
         // 4. 220 ribbon-dune sand grains flowing along 5 intersecting wind-wave currents

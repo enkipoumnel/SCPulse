@@ -1,7 +1,7 @@
 use super::{open_artist_msg, tip, truncate_str};
 use crate::theme;
 use crate::widgets::{self, IconKind};
-use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
+use crate::{ActiveTab, Message, ScPulseUi};
 use iced::widget::{button, column, container, row, slider, text};
 use iced::{Alignment, Element, Length};
 use scpulse_core::{format_duration_ms, PlaybackStatus, RepeatMode};
@@ -197,56 +197,12 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    let lyrics_active = if app.window_width < 1120.0 {
-        app.active_tab == ActiveTab::Lyrics
-    } else {
-        app.show_right_panel && app.right_panel_mode == RightPanelMode::Lyrics
-    };
-    let queue_active_bar = if app.window_width < 1120.0 {
-        app.active_tab == ActiveTab::Queue
-    } else {
-        app.show_right_panel && app.right_panel_mode == RightPanelMode::Queue
-    };
     let right_controls = row![
         widgets::icon(IconKind::Volume, 14.0, theme::TEXT_MUTED),
         slider(0.0..=1.0, app.snapshot.volume, Message::VolumeChanged)
             .step(0.01_f32)
             .width(Length::Fixed(92.0))
             .style(theme::accent_slider),
-        tip(
-            button(widgets::icon(
-                IconKind::Lyrics,
-                14.0,
-                if lyrics_active {
-                    theme::ACCENT_BRIGHT
-                } else {
-                    theme::TEXT_MUTED
-                },
-            ))
-            .on_press(Message::SetRightPanelMode(if lyrics_active {
-                RightPanelMode::Queue
-            } else {
-                RightPanelMode::Lyrics
-            }))
-            .padding(5)
-            .style(theme::ghost_icon_button(lyrics_active)),
-            "Live Lyrics",
-        ),
-        tip(
-            button(widgets::icon(
-                IconKind::Queue,
-                14.0,
-                if queue_active_bar {
-                    theme::ACCENT_BRIGHT
-                } else {
-                    theme::TEXT_MUTED
-                },
-            ))
-            .on_press(Message::ToggleRightPanel)
-            .padding(5)
-            .style(theme::ghost_icon_button(queue_active_bar)),
-            "Очередь",
-        ),
         tip(
             button(widgets::icon(
                 IconKind::Sliders,

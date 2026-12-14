@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 scpulse-core.workspace = true
 iced.workspace = true
+image = { version = "0.24", default-features = false, features = ["jpeg", "png", "webp"] }
 tokio.workspace = true
 futures-util.workspace = true
 tracing.workspace = true

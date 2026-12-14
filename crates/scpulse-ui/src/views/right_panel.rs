@@ -320,6 +320,21 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                 })
                 .width(Length::Fill);
 
+            let active_accent = if large {
+                app.snapshot
+                    .current_track
+                    .as_ref()
+                    .map(|t| app.cover_accent_for(t.id))
+                    .unwrap_or(theme::ACCENT)
+            } else {
+                theme::ACCENT
+            };
+            let active_text_accent = Color::from_rgb(
+                (active_accent.r + (1.0 - active_accent.r) * 0.35).clamp(0.0, 1.0),
+                (active_accent.g + (1.0 - active_accent.g) * 0.35).clamp(0.0, 1.0),
+                (active_accent.b + (1.0 - active_accent.b) * 0.35).clamp(0.0, 1.0),
+            );
+
             for (idx, line) in lines.iter().enumerate() {
                 let dist = (idx as f32 - focus).abs();
                 // Smooth cubic ease-out proximity [0.0..=1.0] for Apple-Music-style line transitions
@@ -332,7 +347,7 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                 } else {
                     theme::TEXT_MUTED
                 };
-                let line_color = lerp_color(base_color, theme::ACCENT_BRIGHT, prox);
+                let line_color = lerp_color(base_color, active_text_accent, prox);
 
                 let bar_h = (bar_max_h * prox).max(0.0);
                 let bar_alpha = prox;
@@ -345,7 +360,7 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                             .style(move |_| container::Style {
                                 background: Some(Background::Color(Color {
                                     a: bar_alpha,
-                                    ..theme::ACCENT
+                                    ..active_accent
                                 })),
                                 border: Border {
                                     radius: 999.0.into(),

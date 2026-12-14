@@ -107,20 +107,68 @@ pub fn panel_card(_theme: &Theme) -> container::Style {
     }
 }
 
-pub fn fullscreen_lyrics_card(_theme: &Theme) -> container::Style {
-    container::Style {
+pub fn fullscreen_lyrics_card_accent(accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
         background: Some(Background::Color(Color::from_rgba(
-            11.0 / 255.0,
+            10.0 / 255.0,
             9.0 / 255.0,
-            18.0 / 255.0,
-            0.76,
+            16.0 / 255.0,
+            0.64,
         ))),
         border: Border {
-            color: Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.20),
+            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.34),
             width: 1.0,
             radius: 16.0.into(),
         },
         ..Default::default()
+    }
+}
+
+pub fn status_pill_custom(accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            accent.r, accent.g, accent.b, 0.18,
+        ))),
+        text_color: Some(Color::from_rgb(
+            (accent.r + (1.0 - accent.r) * 0.35).clamp(0.0, 1.0),
+            (accent.g + (1.0 - accent.g) * 0.35).clamp(0.0, 1.0),
+            (accent.b + (1.0 - accent.b) * 0.35).clamp(0.0, 1.0),
+        )),
+        border: Border {
+            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.40),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn play_circle_button_accent(
+    accent: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = match status {
+            button::Status::Hovered => Color::from_rgb(
+                (accent.r + (1.0 - accent.r) * 0.18).clamp(0.0, 1.0),
+                (accent.g + (1.0 - accent.g) * 0.18).clamp(0.0, 1.0),
+                (accent.b + (1.0 - accent.b) * 0.18).clamp(0.0, 1.0),
+            ),
+            button::Status::Pressed => Color::from_rgb(
+                (accent.r * 0.85).clamp(0.0, 1.0),
+                (accent.g * 0.85).clamp(0.0, 1.0),
+                (accent.b * 0.85).clamp(0.0, 1.0),
+            ),
+            _ => accent,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: TEXT_ON_ACCENT,
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 }
 
