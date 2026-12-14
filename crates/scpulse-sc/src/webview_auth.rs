@@ -50,9 +50,8 @@ pub async fn login_via_temporary_webview(
         browser_bin.display()
     );
 
-    let mut window = TempChromiumWindow::launch(
+    let mut window = TempChromiumWindow::launch_persistent(
         &browser_bin,
-        "scpulse_login",
         "https://soundcloud.com/signin",
         "480,720",
         &[
@@ -60,6 +59,7 @@ pub async fn login_via_temporary_webview(
             "--disable-background-networking".to_string(),
         ],
         proxy_url,
+        false,
         false,
     )?;
 
@@ -82,10 +82,12 @@ pub async fn login_via_temporary_webview(
             if let Ok(info) = resp.json::<CdpVersionInfo>().await {
                 if let Some(ws_url) = info.ws_url {
                     if let Ok(Some(token)) = poll_cookies_over_cdp(&ws_url).await {
-                        info!("Captured SoundCloud oauth_token from temporary login window!");
+                        info!("Captured SoundCloud oauth_token from persistent login window!");
                         extracted_token = Some(token);
-                        // Politely request browser shutdown via CDP before hard-killing
+                        // Politely request browser shutdown via CDP and give Chromium a moment
+                        // to flush its SQLite Cookies database to disk before exiting.
                         let _ = close_browser_over_cdp(&ws_url).await;
+                        tokio::time::sleep(Duration::from_millis(600)).await;
                         break;
                     }
                 }
@@ -251,10 +253,85 @@ async fn find_browser_executable() -> Option<PathBuf> {
     }
 }
 
-/// Isolated Chromium `--app` window with a private temp profile that is wiped on `close()`.
+/// Silently refreshes the SoundCloud `oauth_token` using the saved persistent Chromium auth
+/// profile (`--headless=new`) when SoundCloud rotates the web session cookie.
+/// Terminates the headless browser immediately after grabbing the fresh token (0 MB left in RAM).
+pub async fn refresh_oauth_token_silently(proxy_url: Option<&str>) -> Option<String> {
+    let profile_dir = persistent_auth_profile_dir()?;
+    if !profile_dir.exists() {
+        return None;
+    }
+    let browser_bin = find_browser_executable().await?;
+    let debug_port = allocate_ephemeral_port().ok()?;
+
+    info!("Attempting silent SoundCloud session refresh via saved auth profile...");
+    let mut window = TempChromiumWindow::launch_persistent(
+        &browser_bin,
+        "https://soundcloud.com/discover",
+        "800,600",
+        &[
+            "--headless=new".to_string(),
+            format!("--remote-debugging-port={debug_port}"),
+            "--disable-gpu".to_string(),
+            "--disable-background-networking".to_string(),
+        ],
+        proxy_url,
+        false,
+        true,
+    )
+    .ok()?;
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let version_endpoint = format!("http://127.0.0.1:{debug_port}/json/version");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let mut refreshed: Option<String> = None;
+
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(_)) = window.child.try_wait() {
+            break;
+        }
+        if let Ok(resp) = http.get(&version_endpoint).send().await {
+            if let Ok(info) = resp.json::<CdpVersionInfo>().await {
+                if let Some(ws_url) = info.ws_url {
+                    if let Ok(Some(token)) = poll_cookies_over_cdp(&ws_url).await {
+                        info!("Silently refreshed SoundCloud oauth_token!");
+                        refreshed = Some(token);
+                        let _ = close_browser_over_cdp(&ws_url).await;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        break;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(450)).await;
+    }
+
+    window.close().await;
+    refreshed
+}
+
+/// Removes the persistent Chromium auth profile from disk (called on explicit Logout).
+pub fn clear_persistent_auth_profile() {
+    if let Some(dir) = persistent_auth_profile_dir() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn persistent_auth_profile_dir() -> Option<PathBuf> {
+    scpulse_core::app_data_dir()
+        .ok()
+        .map(|d| d.join("auth_profile"))
+}
+
+/// Isolated Chromium `--app` window (either ephemeral temp profile or persistent `auth_profile`).
 struct TempChromiumWindow {
     child: tokio::process::Child,
     profile: PathBuf,
+    delete_on_close: bool,
 }
 
 impl TempChromiumWindow {
@@ -268,9 +345,68 @@ impl TempChromiumWindow {
         bypass_local_proxy: bool,
     ) -> Result<Self, WebViewAuthError> {
         let profile = create_private_temp_dir(profile_prefix)?;
+        Self::spawn_with_profile(
+            bin,
+            profile,
+            true,
+            app_url,
+            window_size,
+            extra_args,
+            proxy_url,
+            bypass_local_proxy,
+            false,
+        )
+    }
+
+    fn launch_persistent(
+        bin: &std::path::Path,
+        app_url: &str,
+        window_size: &str,
+        extra_args: &[String],
+        proxy_url: Option<&str>,
+        bypass_local_proxy: bool,
+        headless: bool,
+    ) -> Result<Self, WebViewAuthError> {
+        let profile = match persistent_auth_profile_dir() {
+            Some(dir) => {
+                let _ = std::fs::create_dir_all(&dir);
+                dir
+            }
+            None => create_private_temp_dir("scpulse_login")?,
+        };
+        let delete_on_close = persistent_auth_profile_dir().as_ref() != Some(&profile);
+        Self::spawn_with_profile(
+            bin,
+            profile,
+            delete_on_close,
+            app_url,
+            window_size,
+            extra_args,
+            proxy_url,
+            bypass_local_proxy,
+            headless,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with_profile(
+        bin: &std::path::Path,
+        profile: PathBuf,
+        delete_on_close: bool,
+        app_url: &str,
+        window_size: &str,
+        extra_args: &[String],
+        proxy_url: Option<&str>,
+        bypass_local_proxy: bool,
+        headless: bool,
+    ) -> Result<Self, WebViewAuthError> {
         let mut cmd = Command::new(bin);
-        cmd.arg(format!("--app={app_url}"))
-            .arg(format!("--user-data-dir={}", profile.display()))
+        if headless {
+            cmd.arg(app_url);
+        } else {
+            cmd.arg(format!("--app={app_url}"));
+        }
+        cmd.arg(format!("--user-data-dir={}", profile.display()))
             .arg(format!("--window-size={window_size}"))
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
@@ -291,24 +427,32 @@ impl TempChromiumWindow {
             .kill_on_drop(true)
             .spawn()
         {
-            Ok(child) => Ok(Self { child, profile }),
+            Ok(child) => Ok(Self {
+                child,
+                profile,
+                delete_on_close,
+            }),
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&profile);
+                if delete_on_close {
+                    let _ = std::fs::remove_dir_all(&profile);
+                }
                 Err(WebViewAuthError::ProcessError(e.to_string()))
             }
         }
     }
 
-    /// Terminates the browser process tree and deletes the temporary profile directory.
+    /// Terminates the browser process tree and deletes the profile directory if ephemeral.
     async fn close(mut self) {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        if let Err(err) = std::fs::remove_dir_all(&self.profile) {
-            warn!(
-                "Could not immediately delete temp auth profile {}: {err}",
-                self.profile.display()
-            );
+        if self.delete_on_close {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Err(err) = std::fs::remove_dir_all(&self.profile) {
+                warn!(
+                    "Could not immediately delete temp auth profile {}: {err}",
+                    self.profile.display()
+                );
+            }
         }
     }
 }

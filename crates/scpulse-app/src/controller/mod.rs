@@ -4,8 +4,8 @@ use scpulse_core::{
     PlayerCommand, PlayerSnapshot, Playlist, RepeatMode, Track, UserProfile,
 };
 use scpulse_sc::{
-    login_via_temporary_webview, solve_datadome_captcha_in_window, ResolvedResource,
-    SoundCloudClient, USER_AGENT,
+    clear_persistent_auth_profile, login_via_temporary_webview, refresh_oauth_token_silently,
+    solve_datadome_captcha_in_window, ResolvedResource, SoundCloudClient, USER_AGENT,
 };
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -402,6 +402,7 @@ impl CoreController {
             }
             PlayerCommand::Logout => {
                 let _ = CredentialStore::delete_oauth_token();
+                clear_persistent_auth_profile();
                 self.sc.set_oauth_token(None).await;
                 let _ = self.db.clear_account_cache();
                 self.profile = None;

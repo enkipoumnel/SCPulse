@@ -9,8 +9,16 @@ impl CoreController {
         info!("Syncing personal SoundCloud account...");
         let sc = self.sc.clone();
         let bg_tx = self.bg_tx.clone();
+        let proxy = self.config.proxy_url.clone();
         tokio::spawn(async move {
-            let profile = sc.get_me().await;
+            let mut profile = sc.get_me().await;
+            if matches!(profile, Err(scpulse_sc::ScError::Unauthorized(401))) {
+                if let Some(fresh_token) = refresh_oauth_token_silently(proxy.as_deref()).await {
+                    let _ = CredentialStore::save_oauth_token(&fresh_token);
+                    sc.set_oauth_token(Some(fresh_token)).await;
+                    profile = sc.get_me().await;
+                }
+            }
             let (likes, playlists, stream_feed, followings) = match &profile {
                 Ok(prof) => {
                     let uid = prof.id;
@@ -143,7 +151,7 @@ impl CoreController {
                 self.persist_client_id_value(client_id);
                 let profile = match profile {
                     Ok(p) => p,
-                    Err(scpulse_sc::ScError::Unauthorized(_)) => {
+                    Err(scpulse_sc::ScError::Unauthorized(401)) => {
                         let _ = self.event_tx.send(CoreEvent::AuthExpired);
                         let _ = self.event_tx.send(CoreEvent::SyncFinished { ok: false });
                         return;
