@@ -14,6 +14,7 @@ use scpulse_core::{
 };
 use scpulse_sc::media::{self, MediaHttpClient};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
@@ -202,6 +203,7 @@ pub struct GuiLaunchArgs {
     pub cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     pub event_tx: broadcast::Sender<CoreEvent>,
     pub ui_cmd_rx: mpsc::UnboundedReceiver<UiWindowCommand>,
+    pub bass_level: Arc<AtomicU32>,
     pub start_minimized: bool,
 }
 
@@ -216,6 +218,9 @@ pub struct ScPulseUi {
     pub(crate) window_width: f32,
     pub(crate) anim_phase: f32,
     pub(crate) bg_time: f64,
+    pub(crate) bass_level: Arc<AtomicU32>,
+    pub(crate) bass_energy: f32,
+    pub(crate) bass_travel: f64,
     pub(crate) active_tab: ActiveTab,
     pub(crate) previous_tab: ActiveTab,
     pub(crate) list_page: usize,
@@ -299,6 +304,9 @@ impl ScPulseUi {
             window_width: 1280.0,
             anim_phase: 0.0,
             bg_time: 0.0,
+            bass_level: args.bass_level,
+            bass_energy: 0.0,
+            bass_travel: 0.0,
             active_tab: ActiveTab::Home,
             previous_tab: ActiveTab::Home,
             list_page: 0,
@@ -1079,6 +1087,7 @@ mod tests {
             cmd_tx,
             event_tx,
             ui_cmd_rx,
+            bass_level: Arc::new(AtomicU32::new(0)),
             start_minimized: true,
         });
         (ui, cmd_rx, dir)

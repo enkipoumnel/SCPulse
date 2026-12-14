@@ -253,8 +253,10 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let sand_layer = widgets::sand_background(
+    let particles_layer = widgets::bass_nation_particles(
         app.bg_time,
+        app.bass_travel,
+        app.bass_energy,
         is_playing,
         seed,
         Some(accent),
@@ -266,12 +268,12 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .content_fit(ContentFit::Fill);
-        stack![blurred_layer, sand_layer, fg]
+        stack![blurred_layer, particles_layer, fg]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
     } else {
-        stack![sand_layer, fg]
+        stack![particles_layer, fg]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

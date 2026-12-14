@@ -7,7 +7,7 @@ use rodio::{OutputStream, OutputStreamHandle, Sink};
 use scpulse_core::{EqSettings, StreamProtocol};
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use thiserror::Error;
@@ -83,6 +83,8 @@ pub struct AudioTelemetry {
     pub position_ms: Arc<AtomicU64>,
     pub track_finished: Arc<AtomicBool>,
     pub track_finished_notify: Arc<Notify>,
+    /// Live sub-bass / kick envelope (`0..=1000`, representing `0.0..=1.0`) updated every ~6 ms.
+    pub bass_level: Arc<AtomicU32>,
 }
 
 /// Dedicated Windows WASAPI audio playback handle (`OutputStream` lives exclusively on its own OS thread).
@@ -106,6 +108,7 @@ impl AudioEngine {
         let position_ms = Arc::new(AtomicU64::new(0));
         let track_finished = Arc::new(AtomicBool::new(false));
         let track_finished_notify = Arc::new(Notify::new());
+        let bass_level = Arc::new(AtomicU32::new(0));
         let shared_eq = Arc::new(SharedEqParams::from_settings(&initial_eq));
         let worker_eq = shared_eq.clone();
 
@@ -113,6 +116,7 @@ impl AudioEngine {
             position_ms: position_ms.clone(),
             track_finished: track_finished.clone(),
             track_finished_notify: track_finished_notify.clone(),
+            bass_level: bass_level.clone(),
         };
 
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
@@ -129,6 +133,7 @@ impl AudioEngine {
                     current_local_file: Option<(PathBuf, String)>,
                     current_linear_vol: f32,
                     shared_eq: Arc<SharedEqParams>,
+                    bass_level: Arc<AtomicU32>,
                 }
 
                 impl WorkerState {
@@ -150,7 +155,12 @@ impl AudioEngine {
                         match Sink::try_new(&self.stream_handle) {
                             Ok(sink) => {
                                 sink.set_volume(perceptual_volume(self.current_linear_vol));
-                                sink.append(source.into_buffered(self.shared_eq.clone()));
+                                sink.append(
+                                    source.into_buffered(
+                                        self.shared_eq.clone(),
+                                        self.bass_level.clone(),
+                                    ),
+                                );
                                 if start_paused {
                                     sink.pause();
                                 } else {
@@ -190,6 +200,7 @@ impl AudioEngine {
                     current_local_file: None,
                     current_linear_vol: initial_volume.clamp(0.0, 1.0),
                     shared_eq: worker_eq,
+                    bass_level,
                 };
 
                 while let Some(msg) = rx.blocking_recv() {

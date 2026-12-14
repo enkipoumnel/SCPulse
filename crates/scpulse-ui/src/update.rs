@@ -138,12 +138,24 @@ impl ScPulseUi {
                 self.last_frame = Some(now);
 
                 if self.fullscreen_player || self.config.winter_mode {
-                    let bg_speed = if self.snapshot.status == PlaybackStatus::Playing {
-                        1.0
-                    } else {
-                        0.45
-                    };
+                    let is_playing = self.snapshot.status == PlaybackStatus::Playing;
+                    let bg_speed = if is_playing { 1.0 } else { 0.45 };
                     self.bg_time += (dt as f64) * bg_speed;
+
+                    let raw_bass = if is_playing {
+                        (self.bass_level.load(Ordering::Relaxed) as f32) / 1000.0
+                    } else {
+                        0.0
+                    };
+                    // Fast punchy attack on kick drums, smooth exponential release
+                    if raw_bass > self.bass_energy {
+                        self.bass_energy += (raw_bass - self.bass_energy) * (dt * 28.0).min(1.0);
+                    } else {
+                        self.bass_energy += (raw_bass - self.bass_energy) * (dt * 7.5).min(1.0);
+                    }
+                    let kick_boost = self.bass_energy * self.bass_energy * 3.8;
+                    let travel_rate = if is_playing { 0.55 + kick_boost } else { 0.14 };
+                    self.bass_travel += (dt as f64) * (travel_rate as f64);
                 }
 
                 if self.snapshot.status == PlaybackStatus::Playing {

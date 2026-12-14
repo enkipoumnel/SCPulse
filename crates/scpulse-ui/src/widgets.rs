@@ -928,17 +928,21 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for SmoothScrollA
     }
 }
 
-/// Zero-allocation animated flowing sand overlay for Fullscreen Player.
-/// Tints all sand grains with the track's cover accent color and blends seamlessly over a blurred cover.
-pub fn sand_background<'a, Message: 'a>(
+/// Zero-allocation Bass-Nation-style radial 3D bass-reactive particles for Fullscreen Player.
+/// Particles fly outward from behind the album cover, accelerating & flaring on every live kick/bass hit.
+pub fn bass_nation_particles<'a, Message: 'a>(
     time: f64,
+    bass_travel: f64,
+    bass_energy: f32,
     is_playing: bool,
     seed: u64,
     accent: Option<Color>,
     has_blurred_bg: bool,
 ) -> Element<'a, Message> {
-    Element::new(SandBackground {
+    Element::new(BassNationParticles {
         time,
+        bass_travel,
+        bass_energy: bass_energy.clamp(0.0, 1.0),
         is_playing,
         seed,
         accent,
@@ -946,8 +950,10 @@ pub fn sand_background<'a, Message: 'a>(
     })
 }
 
-struct SandBackground {
+struct BassNationParticles {
     time: f64,
+    bass_travel: f64,
+    bass_energy: f32,
     is_playing: bool,
     seed: u64,
     accent: Option<Color>,
@@ -967,7 +973,7 @@ fn sand_unit(seed: u64) -> f32 {
     ((sand_hash(seed) >> 40) as f32) / ((1u32 << 24) as f32)
 }
 
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BassNationParticles {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
@@ -998,10 +1004,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
             return;
         }
 
-        // 1. Dark base (translucent obsidian scrim when blurred cover is behind, opaque black otherwise)
         let accent_c = self.accent.unwrap_or(theme::ACCENT);
+        let bass = self.bass_energy;
+        let kick = bass * bass; // punchier curve for visual impact on heavy kicks
+
+        // 1. Dark obsidian scrim that subtly "breathes" brighter on heavy bass hits
+        //    so the blurred track cover pumps gently with the beat (Bass Nation vibe).
         let bg_color = if self.has_blurred_bg {
-            Color::from_rgba(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0, 0.36)
+            let scrim_alpha = (0.42 - kick * 0.14).clamp(0.22, 0.45);
+            Color::from_rgba(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0, scrim_alpha)
         } else {
             Color::from_rgb(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0)
         };
@@ -1009,7 +1020,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
             Quad {
                 bounds,
                 border: Border {
-                    color: Color::from_rgba(accent_c.r, accent_c.g, accent_c.b, 0.28),
+                    color: Color::from_rgba(
+                        accent_c.r,
+                        accent_c.g,
+                        accent_c.b,
+                        (0.26 + kick * 0.34).clamp(0.22, 0.65),
+                    ),
                     width: 1.0,
                     radius: 16.0.into(),
                 },
@@ -1019,13 +1035,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
         );
 
         let t = self.time as f32;
-        let energy = if self.is_playing { 1.0 } else { 0.65 };
+        let energy = if self.is_playing { 1.0 } else { 0.55 };
         let seed_mix = self.seed.wrapping_mul(0x517c_c1b7_2722_0a95);
-        let inset = 8.0;
-        let inner_w = (bounds.width - inset * 2.0).max(1.0);
-        let inner_h = (bounds.height - inset * 2.0).max(1.0);
+        let inset = 6.0;
+        let min_x = bounds.x + inset;
+        let max_x = bounds.x + bounds.width - inset;
+        let min_y = bounds.y + inset;
+        let max_y = bounds.y + bounds.height - inset;
 
-        // 2. Flowing sand palette derived from the current track's cover accent color
+        // Radial origin centered right behind the album cover on the left panel
+        let origin_x = bounds.x + bounds.width * 0.255;
+        let origin_y = bounds.y + bounds.height * 0.435;
+        let max_radius = (bounds.width * 0.85).hypot(bounds.height * 0.72);
+
+        // Cover-matched particle palette (deep accent -> vivid accent -> hot white spark)
         let (ar, ag, ab) = (accent_c.r, accent_c.g, accent_c.b);
         let mix_white = |k: f32| {
             (
@@ -1034,132 +1057,110 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
                 (ab + (1.0 - ab) * k).clamp(0.0, 1.0),
             )
         };
-        let sand_colors: [(f32, f32, f32); 6] = [
-            (ar * 0.55, ag * 0.55, ab * 0.55), // deep shade
-            (ar * 0.78, ag * 0.78, ab * 0.78), // rich mid
-            (ar, ag, ab),                      // primary cover accent
-            mix_white(0.28),                   // bright highlight
-            mix_white(0.58),                   // pastel glint
-            mix_white(0.78),                   // sparkling quartz crystal
+        let palette: [(f32, f32, f32); 5] = [
+            (ar * 0.72, ag * 0.72, ab * 0.72),
+            (ar, ag, ab),
+            mix_white(0.32),
+            mix_white(0.65),
+            mix_white(0.88),
         ];
 
-        // 4. 220 ribbon-dune sand grains flowing along 5 intersecting wind-wave currents
-        const RIBBON_GRAINS: usize = 220;
-        let ribbon_centers: [f32; 5] = [0.16, 0.33, 0.50, 0.68, 0.85];
-        for i in 0..RIBBON_GRAINS {
+        // 2. 280 radial 3D Bass-Nation particles flying outward from behind the album cover
+        const PARTICLES: usize = 280;
+        for i in 0..PARTICLES {
             let base = seed_mix ^ ((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            let r_idx = i % ribbon_centers.len();
-            let rf = r_idx as f32;
-
             let u0 = sand_unit(base ^ 1);
             let u1 = sand_unit(base ^ 2);
             let u2 = sand_unit(base ^ 3);
             let u3 = sand_unit(base ^ 4);
 
-            // Depth layer 0..=2 (far, mid, near)
+            // 3 depth layers with different radial warp speeds
             let layer = i % 3;
             let speed = match layer {
-                0 => 0.018 + u1 * 0.012,
-                1 => 0.032 + u1 * 0.018,
-                _ => 0.052 + u1 * 0.024,
+                0 => 0.16 + u1 * 0.10,
+                1 => 0.28 + u1 * 0.14,
+                _ => 0.44 + u1 * 0.20,
             };
 
-            // Continuous seamless left-to-right wind drift
-            let x_norm = (u0 as f64 + self.time * speed as f64).rem_euclid(1.0) as f32;
+            // Monotonic bass_travel surges forward on every bass hit (zero backward snap!)
+            let p = (u0 as f64 + self.bass_travel * speed as f64).rem_euclid(1.0) as f32;
 
-            // Organic desert-wind dune wave with harmonic ripple
-            let wave1 = (x_norm * std::f32::consts::TAU * (1.2 + rf * 0.18)
-                - t * (0.48 + rf * 0.09)
-                + rf * 1.35)
-                .sin()
-                * (0.058 + 0.014 * (rf % 2.0));
-            let wave2 = (x_norm * std::f32::consts::TAU * 2.4
-                + t * 0.34
-                + u2 * std::f32::consts::TAU)
-                .cos()
-                * 0.018;
-            // Tight Gaussian-like ribbon spread around the wind stream
-            let spread = ((u2 + u3) - 1.0) * 0.055;
-            let y_norm = (ribbon_centers[r_idx] + wave1 + wave2 + spread).rem_euclid(1.0);
+            // 360-degree angle with subtle organic drift so particles curve softly in space
+            let base_angle = u2 * std::f32::consts::TAU;
+            let swirl = (t * (0.28 + u3 * 0.35) + u0 * std::f32::consts::TAU).sin() * 0.08 * p;
+            let angle = base_angle + swirl;
+            let cos_a = angle.cos();
+            let sin_a = angle.sin();
 
-            let size = match layer {
-                0 => 1.5 + u3 * 0.8,
-                1 => 2.1 + u3 * 1.1,
-                _ => 2.6 + u3 * 1.5,
+            // Perspective acceleration (slow near cover, rapid fly-by toward screen edges)
+            let radial_dist = 36.0 + (p * p) * max_radius;
+            let px = origin_x + cos_a * radial_dist;
+            let py = origin_y + sin_a * radial_dist;
+
+            // Perspective size grows as particle approaches viewer + flares on bass kick
+            let base_size = match layer {
+                0 => 1.6 + p * 2.2,
+                1 => 2.2 + p * 3.4,
+                _ => 2.8 + p * 4.8,
             };
-            let grain_w = size * (1.35 + (layer as f32) * 0.32);
-            let grain_h = size;
+            let size = base_size * (1.0 + kick * 0.58);
 
-            let px = bounds.x + inset + x_norm * (inner_w - grain_w);
-            let py = bounds.y + inset + y_norm * (inner_h - grain_h);
+            if px + size < min_x || px > max_x || py + size < min_y || py > max_y {
+                continue;
+            }
 
-            // Gentle horizontal edge fade so grains appear/disappear softly at margins
-            let edge_fade = (x_norm * 10.0).min(1.0).min(((1.0 - x_norm) * 10.0).min(1.0));
-            let twinkle = 0.68 + 0.32 * (t * (1.6 + u1 * 2.2) + u0 * 19.0).sin();
+            // Soft fade-in from behind cover and fade-out at outer edge
+            let spawn_fade = (p * 5.5).min(1.0);
+            let edge_fade = ((1.0 - p) * 4.0).min(1.0);
+            let twinkle = 0.78 + 0.22 * (t * (2.2 + u1 * 3.0) + u2 * 17.0).sin();
             let base_alpha = match layer {
-                0 => 0.24,
-                1 => 0.44,
-                _ => 0.68,
+                0 => 0.32,
+                1 => 0.55,
+                _ => 0.80,
             };
-            let alpha = (base_alpha * twinkle * edge_fade * energy).clamp(0.03, 0.88);
+            let alpha =
+                (base_alpha * spawn_fade * edge_fade * twinkle * (0.72 + bass * 0.55) * energy)
+                    .clamp(0.03, 0.96);
 
-            let color_idx = match layer {
-                0 => i % 2,
-                1 => 1 + (i % 3),
-                _ => 3 + (i % 3),
-            };
-            let (r, g, b) = sand_colors[color_idx];
+            let (pr, pg, pb) = palette[i % palette.len()];
+            // Flash hotter toward white on heavy bass peaks
+            let hot = kick * 0.42;
+            let cr = (pr + (1.0 - pr) * hot).clamp(0.0, 1.0);
+            let cg = (pg + (1.0 - pg) * hot).clamp(0.0, 1.0);
+            let cb = (pb + (1.0 - pb) * hot).clamp(0.0, 1.0);
+
+            // Subtle radial warp trail dot during strong bass drops (creates Bass Nation speed-burst look)
+            if kick > 0.14 && layer >= 1 && p > 0.12 {
+                let trail_offset = (6.0 + p * 22.0) * kick;
+                let tx = px - cos_a * trail_offset;
+                let ty = py - sin_a * trail_offset;
+                let t_size = (size * 0.68).max(1.4);
+                if tx >= min_x && tx + t_size <= max_x && ty >= min_y && ty + t_size <= max_y {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: Rectangle {
+                                x: tx - t_size * 0.5,
+                                y: ty - t_size * 0.5,
+                                width: t_size,
+                                height: t_size,
+                            },
+                            border: Border {
+                                radius: (t_size * 0.5).into(),
+                                ..Default::default()
+                            },
+                            ..Quad::default()
+                        },
+                        Background::Color(Color::from_rgba(cr, cg, cb, alpha * 0.42)),
+                    );
+                }
+            }
 
             renderer.fill_quad(
                 Quad {
                     bounds: Rectangle {
-                        x: px,
-                        y: py,
-                        width: grain_w,
-                        height: grain_h,
-                    },
-                    border: Border {
-                        radius: (grain_h * 0.5).into(),
-                        ..Default::default()
-                    },
-                    ..Quad::default()
-                },
-                Background::Color(Color::from_rgba(r, g, b, alpha)),
-            );
-        }
-
-        // 5. 140 ambient drifting cosmic sand dust particles across the full canvas
-        const DUST_GRAINS: usize = 140;
-        for i in 0..DUST_GRAINS {
-            let base = seed_mix ^ (((i + 500) as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9));
-            let u0 = sand_unit(base ^ 11);
-            let u1 = sand_unit(base ^ 13);
-            let u2 = sand_unit(base ^ 17);
-            let u3 = sand_unit(base ^ 19);
-
-            let speed = 0.012 + u2 * 0.034;
-            let x_norm = (u0 as f64 + self.time * speed as f64).rem_euclid(1.0) as f32;
-            let y_drift = (u1 as f64
-                + self.time * (0.004 + u3 as f64 * 0.008)
-                + ((x_norm * 5.0 + t * 0.4 + u2 * std::f32::consts::TAU).sin() * 0.028) as f64)
-                .rem_euclid(1.0) as f32;
-
-            let size = 1.4 + u3 * 2.1;
-            let grain_w = size * (1.15 + u2 * 0.55);
-            let px = bounds.x + inset + x_norm * (inner_w - grain_w);
-            let py = bounds.y + inset + y_drift * (inner_h - size);
-
-            let edge_fade = (x_norm * 8.0).min(1.0).min(((1.0 - x_norm) * 8.0).min(1.0));
-            let twinkle = 0.55 + 0.45 * (t * (1.2 + u2 * 2.6) + u1 * 23.0).sin();
-            let alpha = ((0.16 + u3 * 0.36) * twinkle * edge_fade * energy).clamp(0.02, 0.72);
-            let (r, g, b) = sand_colors[i % sand_colors.len()];
-
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle {
-                        x: px,
-                        y: py,
-                        width: grain_w,
+                        x: px - size * 0.5,
+                        y: py - size * 0.5,
+                        width: size,
                         height: size,
                     },
                     border: Border {
@@ -1168,7 +1169,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
                     },
                     ..Quad::default()
                 },
-                Background::Color(Color::from_rgba(r, g, b, alpha)),
+                Background::Color(Color::from_rgba(cr, cg, cb, alpha)),
             );
         }
     }

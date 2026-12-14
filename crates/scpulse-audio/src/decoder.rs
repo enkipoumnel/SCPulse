@@ -1,7 +1,7 @@
 use crate::eq::{EqFilterBank, SharedEqParams};
 use rodio::Source;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use symphonia::core::audio::{SampleBuffer, SignalSpec};
@@ -352,7 +352,11 @@ impl SymphoniaStreamSource {
     /// Wraps this decoder in a decoupled background producer thread with a ~3.0s PCM buffer
     /// (~1 MB RAM) and elevated Windows thread priority so the real-time WASAPI audio callback
     /// NEVER blocks or stutters during Alt+Tab focus switches or heavy game loading.
-    pub fn into_buffered(mut self, shared_eq: Arc<SharedEqParams>) -> BufferedPcmSource {
+    pub fn into_buffered(
+        mut self,
+        shared_eq: Arc<SharedEqParams>,
+        bass_level: Arc<AtomicU32>,
+    ) -> BufferedPcmSource {
         const CHUNK_SAMPLES: usize = 4096;
         const BUFFER_CHUNKS: usize = 64; // ~3.0s stereo 44.1kHz PCM in RAM (~1 MB)
 
@@ -415,6 +419,8 @@ impl SymphoniaStreamSource {
             });
 
         let eq_bank = EqFilterBank::new(sample_rate);
+        // 2-pole ~135 Hz low-pass coefficient for real-time kick / sub-bass envelope tracking
+        let bass_alpha = (2.0 * std::f32::consts::PI * 135.0 / (sample_rate as f32)).clamp(0.002, 0.25);
         BufferedPcmSource {
             rx,
             chunk: Vec::new(),
@@ -431,6 +437,11 @@ impl SymphoniaStreamSource {
             thread_boosted: false,
             shared_eq,
             eq_bank,
+            bass_level,
+            bass_alpha,
+            bass_lp1: 0.0,
+            bass_lp2: 0.0,
+            bass_peak: 0.0,
         }
     }
 }
@@ -453,11 +464,17 @@ pub struct BufferedPcmSource {
     thread_boosted: bool,
     shared_eq: Arc<SharedEqParams>,
     eq_bank: EqFilterBank,
+    bass_level: Arc<AtomicU32>,
+    bass_alpha: f32,
+    bass_lp1: f32,
+    bass_lp2: f32,
+    bass_peak: f32,
 }
 
 impl Drop for BufferedPcmSource {
     fn drop(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
+        self.bass_level.store(0, Ordering::Relaxed);
     }
 }
 
@@ -510,10 +527,20 @@ impl Iterator for BufferedPcmSource {
             self.eq_bank.sync_if_needed(&self.shared_eq);
         }
         let sample = self.eq_bank.process_sample(self.chunk[self.idx], ch);
+        if ch == 0 {
+            self.bass_lp1 += self.bass_alpha * (sample - self.bass_lp1);
+            self.bass_lp2 += self.bass_alpha * (self.bass_lp1 - self.bass_lp2);
+            self.bass_peak = self.bass_peak.max(self.bass_lp2.abs());
+        }
         self.idx += 1;
 
         if self.channels > 0 && self.idx.is_multiple_of(self.channels as usize) {
             self.emitted_frames += 1;
+            if (self.emitted_frames & 0xFF) == 0 {
+                let norm = ((self.bass_peak * 2.5).clamp(0.0, 1.0) * 1000.0) as u32;
+                self.bass_level.store(norm, Ordering::Relaxed);
+                self.bass_peak = 0.0;
+            }
             if (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {
                 let played_ms = (self.emitted_frames * 1000) / (self.sample_rate as u64);
                 let base_ms = self.base_offset_ms.load(Ordering::Relaxed);

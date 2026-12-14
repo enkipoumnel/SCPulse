@@ -88,6 +88,7 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
         cmd_tx: core.cmd_tx.clone(),
         event_tx: core.event_tx.clone(),
         ui_cmd_rx,
+        bass_level: core.bass_level.clone(),
         start_minimized,
     };
 

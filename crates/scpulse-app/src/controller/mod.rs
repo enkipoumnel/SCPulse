@@ -8,7 +8,7 @@ use scpulse_sc::{
     solve_datadome_captcha_in_window, ResolvedResource, SoundCloudClient, USER_AGENT,
 };
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, Notify};
@@ -34,6 +34,7 @@ pub struct CoreHandle {
     pub cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
     pub event_tx: broadcast::Sender<CoreEvent>,
     pub shutdown_notify: Arc<Notify>,
+    pub bass_level: Arc<AtomicU32>,
 }
 
 impl CoreHandle {
@@ -176,6 +177,11 @@ impl CoreController {
         let local_removed_like_ids: HashSet<u64> =
             db.load_local_removed_like_ids().into_iter().collect();
 
+        let bass_level = audio
+            .as_ref()
+            .map(|a| a.telemetry().bass_level.clone())
+            .unwrap_or_else(|| Arc::new(AtomicU32::new(0)));
+
         let controller = Self {
             db,
             config,
@@ -212,6 +218,7 @@ impl CoreController {
             cmd_tx,
             event_tx,
             shutdown_notify,
+            bass_level,
         })
     }
 
