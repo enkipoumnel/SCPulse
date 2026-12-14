@@ -6,7 +6,7 @@ pub mod icon;
 pub mod lyrics;
 pub mod models;
 
-pub use config::{AppConfig, HotkeyConfig, OsdCorner};
+pub use config::{AppConfig, EqSettings, HotkeyConfig, OsdCorner};
 pub use credentials::CredentialStore;
 pub use db::{LocalDb, MAX_HISTORY_ENTRIES};
 pub use events::{

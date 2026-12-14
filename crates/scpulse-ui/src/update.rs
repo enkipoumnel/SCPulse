@@ -904,6 +904,42 @@ impl ScPulseUi {
                 let _ = self.cmd_tx.send(PlayerCommand::SetAutostart(v));
                 Task::none()
             }
+            Message::ToggleEqualizer(enabled) => {
+                self.config.equalizer.enabled = enabled;
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::SetEqualizer(self.config.equalizer.clone()));
+                Task::none()
+            }
+            Message::SelectEqPreset(name, bands) => {
+                self.config.equalizer.enabled = name != "Плоский";
+                self.config.equalizer.preset = name.to_string();
+                self.config.equalizer.bands_db = bands;
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::SetEqualizer(self.config.equalizer.clone()));
+                Task::none()
+            }
+            Message::EqBandChanged(idx, db) => {
+                if idx < 5 {
+                    self.config.equalizer.enabled = true;
+                    self.config.equalizer.preset = "Свой".to_string();
+                    self.config.equalizer.bands_db[idx] = db.clamp(-12.0, 12.0);
+                    let _ = self
+                        .cmd_tx
+                        .send(PlayerCommand::SetEqualizer(self.config.equalizer.clone()));
+                }
+                Task::none()
+            }
+            Message::ResetEqualizer => {
+                self.config.equalizer.enabled = false;
+                self.config.equalizer.preset = "Плоский".to_string();
+                self.config.equalizer.bands_db = [0.0; 5];
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::SetEqualizer(self.config.equalizer.clone()));
+                Task::none()
+            }
         }
     }
 

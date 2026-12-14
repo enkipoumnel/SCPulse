@@ -98,6 +98,17 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
             }),
         )
         .push(nav_item(
+            IconKind::Sliders,
+            if app.config.equalizer.enabled {
+                format!("Эквалайзер ({})", app.config.equalizer.preset)
+            } else {
+                "Эквалайзер".to_string()
+            },
+            None,
+            app.active_tab == ActiveTab::Equalizer,
+            Message::SelectTab(ActiveTab::Equalizer),
+        ))
+        .push(nav_item(
             IconKind::Cache,
             format!("Офлайн-кэш ({cache_mb:.0} МБ)"),
             None,

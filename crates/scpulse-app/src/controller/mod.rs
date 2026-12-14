@@ -152,6 +152,7 @@ impl CoreController {
             config.volume,
             config.output_device.clone(),
             disk_cache.clone(),
+            config.equalizer.clone(),
         ) {
             Ok(engine) => Some(engine),
             Err(err) => {
@@ -361,6 +362,16 @@ impl CoreController {
             }
             PlayerCommand::AdjustVolume(delta) => {
                 self.apply_volume(self.config.volume + delta);
+            }
+            PlayerCommand::SetEqualizer(eq) => {
+                self.config.equalizer = eq;
+                if let Some(audio) = &self.audio {
+                    audio.set_equalizer(&self.config.equalizer);
+                }
+                let _ = self.db.save_config(&self.config);
+                let _ = self
+                    .event_tx
+                    .send(CoreEvent::ConfigUpdated(Box::new(self.config.clone())));
             }
             PlayerCommand::SetShuffle(enabled) => {
                 self.shuffle = enabled;

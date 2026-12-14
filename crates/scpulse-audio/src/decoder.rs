@@ -1,3 +1,4 @@
+use crate::eq::{EqFilterBank, SharedEqParams};
 use rodio::Source;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -351,7 +352,7 @@ impl SymphoniaStreamSource {
     /// Wraps this decoder in a decoupled background producer thread with a ~3.0s PCM buffer
     /// (~1 MB RAM) and elevated Windows thread priority so the real-time WASAPI audio callback
     /// NEVER blocks or stutters during Alt+Tab focus switches or heavy game loading.
-    pub fn into_buffered(mut self) -> BufferedPcmSource {
+    pub fn into_buffered(mut self, shared_eq: Arc<SharedEqParams>) -> BufferedPcmSource {
         const CHUNK_SAMPLES: usize = 4096;
         const BUFFER_CHUNKS: usize = 64; // ~3.0s stereo 44.1kHz PCM in RAM (~1 MB)
 
@@ -413,6 +414,7 @@ impl SymphoniaStreamSource {
                 }
             });
 
+        let eq_bank = EqFilterBank::new(sample_rate);
         BufferedPcmSource {
             rx,
             chunk: Vec::new(),
@@ -427,6 +429,8 @@ impl SymphoniaStreamSource {
             finished_notify,
             finished_sent: false,
             thread_boosted: false,
+            shared_eq,
+            eq_bank,
         }
     }
 }
@@ -447,6 +451,8 @@ pub struct BufferedPcmSource {
     finished_notify: Arc<Notify>,
     finished_sent: bool,
     thread_boosted: bool,
+    shared_eq: Arc<SharedEqParams>,
+    eq_bank: EqFilterBank,
 }
 
 impl Drop for BufferedPcmSource {
@@ -495,7 +501,15 @@ impl Iterator for BufferedPcmSource {
             }
         }
 
-        let sample = self.chunk[self.idx];
+        let ch = if self.channels > 1 {
+            self.idx % (self.channels as usize)
+        } else {
+            0
+        };
+        if (self.idx & 0xFF) == 0 {
+            self.eq_bank.sync_if_needed(&self.shared_eq);
+        }
+        let sample = self.eq_bank.process_sample(self.chunk[self.idx], ch);
         self.idx += 1;
 
         if self.channels > 0 && self.idx.is_multiple_of(self.channels as usize) {

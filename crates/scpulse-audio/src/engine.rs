@@ -1,9 +1,10 @@
 use crate::cache::AudioDiskCache;
 use crate::decoder::SymphoniaStreamSource;
+use crate::eq::SharedEqParams;
 use crate::hls::{spawn_ram_stream_reader, CacheRecordTarget, RamStreamRequest};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{OutputStream, OutputStreamHandle, Sink};
-use scpulse_core::StreamProtocol;
+use scpulse_core::{EqSettings, StreamProtocol};
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -89,6 +90,7 @@ pub struct AudioTelemetry {
 pub struct AudioEngine {
     tx: mpsc::UnboundedSender<WorkerMsg>,
     telemetry: AudioTelemetry,
+    shared_eq: Arc<SharedEqParams>,
 }
 
 impl AudioEngine {
@@ -98,11 +100,14 @@ impl AudioEngine {
         initial_volume: f32,
         preferred_device: Option<String>,
         disk_cache: AudioDiskCache,
+        initial_eq: EqSettings,
     ) -> Result<Self, AudioError> {
         let (tx, mut rx) = mpsc::unbounded_channel::<WorkerMsg>();
         let position_ms = Arc::new(AtomicU64::new(0));
         let track_finished = Arc::new(AtomicBool::new(false));
         let track_finished_notify = Arc::new(Notify::new());
+        let shared_eq = Arc::new(SharedEqParams::from_settings(&initial_eq));
+        let worker_eq = shared_eq.clone();
 
         let telemetry = AudioTelemetry {
             position_ms: position_ms.clone(),
@@ -123,6 +128,7 @@ impl AudioEngine {
                     current_stream: Option<(String, StreamProtocol, String)>,
                     current_local_file: Option<(PathBuf, String)>,
                     current_linear_vol: f32,
+                    shared_eq: Arc<SharedEqParams>,
                 }
 
                 impl WorkerState {
@@ -144,7 +150,7 @@ impl AudioEngine {
                         match Sink::try_new(&self.stream_handle) {
                             Ok(sink) => {
                                 sink.set_volume(perceptual_volume(self.current_linear_vol));
-                                sink.append(source.into_buffered());
+                                sink.append(source.into_buffered(self.shared_eq.clone()));
                                 if start_paused {
                                     sink.pause();
                                 } else {
@@ -183,6 +189,7 @@ impl AudioEngine {
                     current_stream: None,
                     current_local_file: None,
                     current_linear_vol: initial_volume.clamp(0.0, 1.0),
+                    shared_eq: worker_eq,
                 };
 
                 while let Some(msg) = rx.blocking_recv() {
@@ -418,10 +425,18 @@ impl AudioEngine {
             .map_err(|e| AudioError::DeviceError(e.to_string()))?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self { tx, telemetry }),
+            Ok(Ok(())) => Ok(Self {
+                tx,
+                telemetry,
+                shared_eq,
+            }),
             Ok(Err(err)) => Err(AudioError::DeviceError(err)),
             Err(err) => Err(AudioError::DeviceError(err.to_string())),
         }
+    }
+
+    pub fn set_equalizer(&self, settings: &EqSettings) {
+        self.shared_eq.update(settings);
     }
 
     pub fn telemetry(&self) -> &AudioTelemetry {

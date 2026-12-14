@@ -1,4 +1,4 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, EqSettings};
 use crate::models::{ArtistProfile, FavoriteArtist, Playlist, Track, UserProfile};
 
 /// Window lifecycle commands from the System Tray into the `iced` GUI daemon.
@@ -63,6 +63,7 @@ pub enum PlayerCommand {
     Seek(u64),
     SetVolume(f32),
     AdjustVolume(f32),
+    SetEqualizer(EqSettings),
     SetShuffle(bool),
     SetRepeat(RepeatMode),
     ToggleLikeCurrent,

@@ -32,6 +32,26 @@ impl Default for HotkeyConfig {
     }
 }
 
+/// 5-band graphic/parametric equalizer configuration (`[60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqSettings {
+    pub enabled: bool,
+    pub preset: String,
+    /// Per-band gain in dB (`-12.0..=+12.0`).
+    pub bands_db: [f32; 5],
+}
+
+impl Default for EqSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "Плоский".to_string(),
+            bands_db: [0.0; 5],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -69,6 +89,9 @@ pub struct AppConfig {
     pub autostart_minimized: bool,
     /// Configurable global hotkeys.
     pub hotkeys: HotkeyConfig,
+    /// Real-time 5-band audio equalizer settings.
+    #[serde(default)]
+    pub equalizer: EqSettings,
 }
 
 fn default_true() -> bool {
@@ -96,6 +119,7 @@ impl Default for AppConfig {
             output_device: None,
             autostart_minimized: false,
             hotkeys: HotkeyConfig::default(),
+            equalizer: EqSettings::default(),
         }
     }
 }

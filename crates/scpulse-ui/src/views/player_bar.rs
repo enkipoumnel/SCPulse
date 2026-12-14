@@ -251,18 +251,18 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
             button(widgets::icon(
                 IconKind::Sliders,
                 14.0,
-                if app.active_tab == ActiveTab::Settings {
+                if app.active_tab == ActiveTab::Equalizer || app.config.equalizer.enabled {
                     theme::ACCENT_BRIGHT
                 } else {
                     theme::TEXT_MUTED
                 },
             ))
-            .on_press(Message::SelectTab(ActiveTab::Settings))
+            .on_press(Message::SelectTab(ActiveTab::Equalizer))
             .padding(5)
             .style(theme::ghost_icon_button(
-                app.active_tab == ActiveTab::Settings,
+                app.active_tab == ActiveTab::Equalizer || app.config.equalizer.enabled,
             )),
-            "Настройки",
+            "Эквалайзер",
         ),
         tip(
             button(widgets::icon(

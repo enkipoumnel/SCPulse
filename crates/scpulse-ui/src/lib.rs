@@ -43,6 +43,7 @@ pub enum ActiveTab {
     Lyrics,
     Artist,
     Artists,
+    Equalizer,
     Settings,
 }
 
@@ -152,6 +153,12 @@ pub enum Message {
     ClearAudioCache,
     SelectOutputDevice(Option<String>),
     ToggleAutostart(bool),
+
+    // Real-time 5-band Equalizer
+    ToggleEqualizer(bool),
+    SelectEqPreset(&'static str, [f32; 5]),
+    EqBandChanged(usize, f32),
+    ResetEqualizer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

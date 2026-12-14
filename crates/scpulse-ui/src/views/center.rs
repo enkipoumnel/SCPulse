@@ -1,7 +1,7 @@
 use super::{
-    build_artist_view, build_artists_view, build_for_you_hub_view, build_home_view,
-    build_lyrics_body, build_playlists_view, build_queue_list, build_settings_view,
-    build_track_list_view, tip,
+    build_artist_view, build_artists_view, build_equalizer_view, build_for_you_hub_view,
+    build_home_view, build_lyrics_body, build_playlists_view, build_queue_list,
+    build_settings_view, build_track_list_view, tip,
 };
 use crate::theme;
 use crate::widgets::{self, IconKind};
@@ -189,6 +189,7 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         .into(),
         ActiveTab::Artist => build_artist_view(app),
         ActiveTab::Artists => build_artists_view(app),
+        ActiveTab::Equalizer => build_equalizer_view(app),
         ActiveTab::Settings => build_settings_view(app),
     };
 
