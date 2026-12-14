@@ -16,7 +16,7 @@ use tracing::{error, info, warn};
 
 #[derive(Debug, Error)]
 pub enum AudioError {
-    #[error("Failed to open Windows WASAPI default output device: {0}")]
+    #[error("Failed to open default audio output device: {0}")]
     DeviceError(String),
     #[error("Audio engine worker thread disconnected")]
     WorkerDisconnected,
