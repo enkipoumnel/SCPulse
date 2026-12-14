@@ -97,6 +97,7 @@ pub enum Message {
     ToggleFullscreenPlayer,
     EnterGameMode,
     DismissBanner,
+    #[allow(dead_code)]
     SolvePendingCaptcha,
     KeyShortcut(ShortcutAction),
 

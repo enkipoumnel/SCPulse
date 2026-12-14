@@ -35,20 +35,6 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
         let mut has_actions = false;
 
-        if app.pending_captcha.is_some() {
-            has_actions = true;
-            actions_row = actions_row.push(
-                button(
-                    text("Пройти CAPTCHA")
-                        .size(12)
-                        .wrapping(text::Wrapping::None),
-                )
-                .on_press(Message::SolvePendingCaptcha)
-                .padding([5, 12])
-                .style(theme::primary_button),
-            );
-        }
-
         match app.banner_action {
             crate::BannerAction::Relogin => {
                 has_actions = true;

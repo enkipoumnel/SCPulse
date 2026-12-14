@@ -1142,15 +1142,11 @@ impl ScPulseUi {
                 self.username = if authenticated { username } else { None };
                 Task::none()
             }
-            CoreEvent::CaptchaRequired {
-                url,
-                track_id,
-                target_liked,
-            } => {
-                self.pending_captcha = Some((url, track_id, target_liked));
+            CoreEvent::CaptchaRequired { .. } => {
+                self.pending_captcha = None;
                 self.banner_action = BannerAction::OpenInBrowser;
                 self.status_banner = Some(
-                    "Сохранено локально. SoundCloud запрашивает CAPTCHA для синхронизации лайка:"
+                    "Лайк сохранён локально. Для синхронизации с аккаунтом можно открыть трек на SoundCloud:"
                         .into(),
                 );
                 Task::none()
