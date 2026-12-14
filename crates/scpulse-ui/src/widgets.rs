@@ -1043,30 +1043,149 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BassNationParticl
         let min_y = bounds.y + inset;
         let max_y = bounds.y + bounds.height - inset;
 
-        // Radial origin centered right behind the album cover on the left panel
-        let origin_x = bounds.x + bounds.width * 0.255;
-        let origin_y = bounds.y + bounds.height * 0.435;
+        // Radial origin centered right behind the album cover with subtle Bass Nation kick tremor
+        let shake = if kick > 0.18 {
+            (kick - 0.18) * 5.5
+        } else {
+            0.0
+        };
+        let origin_x = bounds.x + bounds.width * 0.255 + (t * 47.0).sin() * shake;
+        let origin_y = bounds.y + bounds.height * 0.435 + (t * 53.0 + 1.1).cos() * shake;
         let max_radius = (bounds.width * 0.85).hypot(bounds.height * 0.72);
 
-        // Cover-matched particle palette (deep accent -> vivid accent -> hot white spark)
+        // Dual-tone harmonic palette: primary cover accent + analogous hue-shifted secondary
         let (ar, ag, ab) = (accent_c.r, accent_c.g, accent_c.b);
-        let mix_white = |k: f32| {
+        let (sr, sg, sb) = shift_hue_rgb(ar, ag, ab, 38.0);
+        let mix_white = |r: f32, g: f32, b: f32, k: f32| {
             (
-                (ar + (1.0 - ar) * k).clamp(0.0, 1.0),
-                (ag + (1.0 - ag) * k).clamp(0.0, 1.0),
-                (ab + (1.0 - ab) * k).clamp(0.0, 1.0),
+                (r + (1.0 - r) * k).clamp(0.0, 1.0),
+                (g + (1.0 - g) * k).clamp(0.0, 1.0),
+                (b + (1.0 - b) * k).clamp(0.0, 1.0),
             )
         };
-        let palette: [(f32, f32, f32); 5] = [
-            (ar * 0.72, ag * 0.72, ab * 0.72),
+        let palette: [(f32, f32, f32); 6] = [
+            (ar * 0.75, ag * 0.75, ab * 0.75),
             (ar, ag, ab),
-            mix_white(0.32),
-            mix_white(0.65),
-            mix_white(0.88),
+            (sr, sg, sb),
+            mix_white(ar, ag, ab, 0.38),
+            mix_white(sr, sg, sb, 0.45),
+            mix_white(ar, ag, ab, 0.82),
         ];
 
-        // 2. 280 radial 3D Bass-Nation particles flying outward from behind the album cover
-        const PARTICLES: usize = 280;
+        // Helper closure to draw a clipped soft circle/ring quad
+        let draw_disc = |renderer: &mut iced::Renderer,
+                         cx: f32,
+                         cy: f32,
+                         diam: f32,
+                         color: Color,
+                         border_color: Option<(Color, f32)>| {
+            let half = diam * 0.5;
+            if cx + half < min_x || cx - half > max_x || cy + half < min_y || cy - half > max_y {
+                return;
+            }
+            let (bc, bw) = border_color.unwrap_or((Color::TRANSPARENT, 0.0));
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        x: cx - half,
+                        y: cy - half,
+                        width: diam,
+                        height: diam,
+                    },
+                    border: Border {
+                        color: bc,
+                        width: bw,
+                        radius: half.into(),
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(color),
+            );
+        };
+
+        // 2. Multi-layer volumetric cover aura (soft concentric bloom pulsing behind album art)
+        for ring_i in 0..4usize {
+            let rf = ring_i as f32;
+            let diam = (230.0 + rf * 64.0) * (1.0 + kick * (0.14 + rf * 0.03));
+            let a = ((0.085 - rf * 0.017) * (0.65 + kick * 1.1) * energy).clamp(0.01, 0.22);
+            let (gr, gg, gb) = if ring_i % 2 == 0 {
+                (ar, ag, ab)
+            } else {
+                (sr, sg, sb)
+            };
+            draw_disc(
+                renderer,
+                origin_x,
+                origin_y,
+                diam,
+                Color::from_rgba(gr, gg, gb, a),
+                None,
+            );
+        }
+
+        // 3. Two staggered expanding bass shockwave rings radiating outward from the cover
+        for wave_i in 0..2usize {
+            let phase = (self.bass_travel * 0.34 + wave_i as f64 * 0.5).rem_euclid(1.0) as f32;
+            let ring_r = 118.0 + phase * phase * 260.0;
+            let ring_alpha = ((1.0 - phase).powf(1.6) * (0.12 + kick * 0.42) * energy).clamp(0.0, 0.52);
+            if ring_alpha > 0.015 {
+                let (rr, rg, rb) = if wave_i == 0 {
+                    mix_white(ar, ag, ab, 0.35)
+                } else {
+                    mix_white(sr, sg, sb, 0.35)
+                };
+                draw_disc(
+                    renderer,
+                    origin_x,
+                    origin_y,
+                    ring_r * 2.0,
+                    Color::TRANSPARENT,
+                    Some((Color::from_rgba(rr, rg, rb, ring_alpha), 1.5 + kick * 1.5)),
+                );
+            }
+        }
+
+        // 4. 48-node circular Bass-Nation spectrum halo orbiting around the album cover
+        const RING_NODES: usize = 48;
+        let base_ring_r = 128.0 + kick * 14.0;
+        for i in 0..RING_NODES {
+            let frac = i as f32 / RING_NODES as f32;
+            let theta = frac * std::f32::consts::TAU + t * 0.14;
+            // Symmetric harmonic modulation (classic circular audio visualizer symmetry)
+            let sym = (frac * std::f32::consts::TAU * 3.0 - t * 3.2).sin().abs() * 0.55
+                + (frac * std::f32::consts::TAU * 7.0 + t * 4.8).cos().abs() * 0.45;
+            let spike = (4.0 + sym * (12.0 + kick * 36.0)) * energy;
+            let r_outer = base_ring_r + spike;
+            let nx = origin_x + theta.cos() * r_outer;
+            let ny = origin_y + theta.sin() * r_outer;
+            let dot_sz = 2.6 + kick * 2.8 + sym * 1.6;
+            let (nr, ng, nb) = if i % 2 == 0 {
+                mix_white(ar, ag, ab, 0.45)
+            } else {
+                mix_white(sr, sg, sb, 0.40)
+            };
+            let na = ((0.35 + sym * 0.35 + kick * 0.35) * energy).clamp(0.10, 0.92);
+            // Soft outer glow + crisp bright center dot
+            draw_disc(
+                renderer,
+                nx,
+                ny,
+                dot_sz * 2.4,
+                Color::from_rgba(nr, ng, nb, na * 0.22),
+                None,
+            );
+            draw_disc(
+                renderer,
+                nx,
+                ny,
+                dot_sz,
+                Color::from_rgba(nr, ng, nb, na),
+                None,
+            );
+        }
+
+        // 5. 240 radial 3D Trapcode-Particular comet particles with bloom & 4-segment tapering tails
+        const PARTICLES: usize = 240;
         for i in 0..PARTICLES {
             let base = seed_mix ^ ((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
             let u0 = sand_unit(base ^ 1);
@@ -1074,105 +1193,171 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BassNationParticl
             let u2 = sand_unit(base ^ 3);
             let u3 = sand_unit(base ^ 4);
 
-            // 3 depth layers with different radial warp speeds
             let layer = i % 3;
             let speed = match layer {
-                0 => 0.16 + u1 * 0.10,
-                1 => 0.28 + u1 * 0.14,
-                _ => 0.44 + u1 * 0.20,
+                0 => 0.14 + u1 * 0.09,
+                1 => 0.26 + u1 * 0.14,
+                _ => 0.42 + u1 * 0.20,
             };
 
-            // Monotonic bass_travel surges forward on every bass hit (zero backward snap!)
             let p = (u0 as f64 + self.bass_travel * speed as f64).rem_euclid(1.0) as f32;
-
-            // 360-degree angle with subtle organic drift so particles curve softly in space
             let base_angle = u2 * std::f32::consts::TAU;
-            let swirl = (t * (0.28 + u3 * 0.35) + u0 * std::f32::consts::TAU).sin() * 0.08 * p;
+            let swirl = (t * (0.24 + u3 * 0.32) + u0 * std::f32::consts::TAU).sin() * 0.10 * p;
             let angle = base_angle + swirl;
             let cos_a = angle.cos();
             let sin_a = angle.sin();
 
-            // Perspective acceleration (slow near cover, rapid fly-by toward screen edges)
-            let radial_dist = 36.0 + (p * p) * max_radius;
+            let radial_dist = 42.0 + (p * p) * max_radius;
             let px = origin_x + cos_a * radial_dist;
             let py = origin_y + sin_a * radial_dist;
 
-            // Perspective size grows as particle approaches viewer + flares on bass kick
             let base_size = match layer {
-                0 => 1.6 + p * 2.2,
-                1 => 2.2 + p * 3.4,
-                _ => 2.8 + p * 4.8,
+                0 => 1.5 + p * 2.0,
+                1 => 2.1 + p * 3.2,
+                _ => 2.7 + p * 4.5,
             };
-            let size = base_size * (1.0 + kick * 0.58);
+            let size = base_size * (1.0 + kick * 0.55);
 
-            if px + size < min_x || px > max_x || py + size < min_y || py > max_y {
+            if px + size * 3.0 < min_x
+                || px - size * 3.0 > max_x
+                || py + size * 3.0 < min_y
+                || py - size * 3.0 > max_y
+            {
                 continue;
             }
 
-            // Soft fade-in from behind cover and fade-out at outer edge
-            let spawn_fade = (p * 5.5).min(1.0);
-            let edge_fade = ((1.0 - p) * 4.0).min(1.0);
-            let twinkle = 0.78 + 0.22 * (t * (2.2 + u1 * 3.0) + u2 * 17.0).sin();
+            let spawn_fade = (p * 5.0).min(1.0);
+            let edge_fade = ((1.0 - p) * 3.5).min(1.0);
+            let twinkle = 0.74 + 0.26 * (t * (2.4 + u1 * 3.2) + u2 * 19.0).sin();
             let base_alpha = match layer {
-                0 => 0.32,
-                1 => 0.55,
-                _ => 0.80,
+                0 => 0.30,
+                1 => 0.56,
+                _ => 0.86,
             };
             let alpha =
-                (base_alpha * spawn_fade * edge_fade * twinkle * (0.72 + bass * 0.55) * energy)
+                (base_alpha * spawn_fade * edge_fade * twinkle * (0.72 + bass * 0.52) * energy)
                     .clamp(0.03, 0.96);
 
             let (pr, pg, pb) = palette[i % palette.len()];
-            // Flash hotter toward white on heavy bass peaks
-            let hot = kick * 0.42;
+            let hot = kick * 0.48;
             let cr = (pr + (1.0 - pr) * hot).clamp(0.0, 1.0);
             let cg = (pg + (1.0 - pg) * hot).clamp(0.0, 1.0);
             let cb = (pb + (1.0 - pb) * hot).clamp(0.0, 1.0);
 
-            // Subtle radial warp trail dot during strong bass drops (creates Bass Nation speed-burst look)
-            if kick > 0.14 && layer >= 1 && p > 0.12 {
-                let trail_offset = (6.0 + p * 22.0) * kick;
-                let tx = px - cos_a * trail_offset;
-                let ty = py - sin_a * trail_offset;
-                let t_size = (size * 0.68).max(1.4);
-                if tx >= min_x && tx + t_size <= max_x && ty >= min_y && ty + t_size <= max_y {
-                    renderer.fill_quad(
-                        Quad {
-                            bounds: Rectangle {
-                                x: tx - t_size * 0.5,
-                                y: ty - t_size * 0.5,
-                                width: t_size,
-                                height: t_size,
-                            },
-                            border: Border {
-                                radius: (t_size * 0.5).into(),
-                                ..Default::default()
-                            },
-                            ..Quad::default()
-                        },
-                        Background::Color(Color::from_rgba(cr, cg, cb, alpha * 0.42)),
+            // 4-segment smoothly tapering comet tail on mid & foreground particles
+            if layer >= 1 && p > 0.10 {
+                let tail_len = (5.0 + p * 26.0) * (0.35 + kick * 1.45);
+                let segs = if layer == 2 { 4 } else { 2 };
+                for s in 1..=segs {
+                    let sf = s as f32 / (segs as f32 + 0.4);
+                    let tx = px - cos_a * (tail_len * sf);
+                    let ty = py - sin_a * (tail_len * sf);
+                    let t_size = (size * (1.0 - sf * 0.62)).max(1.2);
+                    let t_alpha = alpha * (1.0 - sf * 0.78) * 0.58;
+                    draw_disc(
+                        renderer,
+                        tx,
+                        ty,
+                        t_size,
+                        Color::from_rgba(pr, pg, pb, t_alpha),
+                        None,
                     );
                 }
             }
 
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle {
-                        x: px - size * 0.5,
-                        y: py - size * 0.5,
-                        width: size,
-                        height: size,
-                    },
-                    border: Border {
-                        radius: (size * 0.5).into(),
-                        ..Default::default()
-                    },
-                    ..Quad::default()
-                },
-                Background::Color(Color::from_rgba(cr, cg, cb, alpha)),
+            // Neon bloom halo around foreground sparks so they genuinely glow
+            if layer == 2 && p > 0.14 {
+                draw_disc(
+                    renderer,
+                    px,
+                    py,
+                    size * 2.8,
+                    Color::from_rgba(pr, pg, pb, alpha * 0.16),
+                    None,
+                );
+            }
+
+            // Crisp glowing particle head (white-hot center on strong kicks)
+            draw_disc(
+                renderer,
+                px,
+                py,
+                size,
+                Color::from_rgba(cr, cg, cb, alpha),
+                None,
+            );
+        }
+
+        // 6. 18 cinematic out-of-focus foreground bokeh orbs for depth-of-field
+        const BOKEH_COUNT: usize = 18;
+        for i in 0..BOKEH_COUNT {
+            let base = seed_mix ^ (((i + 900) as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+            let u0 = sand_unit(base ^ 1);
+            let u1 = sand_unit(base ^ 2);
+            let u2 = sand_unit(base ^ 3);
+
+            let p = (u0 as f64 + self.bass_travel * (0.18 + u1 as f64 * 0.12)).rem_euclid(1.0) as f32;
+            let angle = u2 * std::f32::consts::TAU + (t * 0.12 + u0 * 6.0).sin() * 0.12;
+            let dist = 90.0 + (p * p) * max_radius * 1.05;
+            let bx = origin_x + angle.cos() * dist;
+            let by = origin_y + angle.sin() * dist;
+            let diam = (14.0 + u1 * 22.0) * (0.7 + p * 0.7) * (1.0 + kick * 0.25);
+
+            let fade = (p * 4.0).min(1.0) * ((1.0 - p) * 3.0).min(1.0);
+            let ba = (0.045 + u1 * 0.045) * fade * (0.75 + kick * 0.75) * energy;
+            if ba < 0.008 {
+                continue;
+            }
+            let (br, bg, bb) = if i % 2 == 0 { (ar, ag, ab) } else { (sr, sg, sb) };
+            // Soft bokeh fill + delicate luminous bokeh rim
+            draw_disc(
+                renderer,
+                bx,
+                by,
+                diam,
+                Color::from_rgba(br, bg, bb, ba),
+                Some((Color::from_rgba(br, bg, bb, ba * 1.45), 1.0)),
             );
         }
     }
+}
+
+/// Shifts an RGB color's hue by `deg` degrees while preserving saturation & luminance,
+/// giving every track cover an automatic dual-tone cinematic accent pair.
+fn shift_hue_rgb(r: f32, g: f32, b: f32, deg: f32) -> (f32, f32, f32) {
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let delta = max_c - min_c;
+    let l = (max_c + min_c) * 0.5;
+    if delta < 1e-4 {
+        return (r, g, b);
+    }
+    let s = delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4);
+    let mut h = if (max_c - r).abs() < 1e-5 {
+        60.0 * (((g - b) / delta).rem_euclid(6.0))
+    } else if (max_c - g).abs() < 1e-5 {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    h = (h + deg).rem_euclid(360.0);
+
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = match h {
+        h if h < 60.0 => (c, x, 0.0),
+        h if h < 120.0 => (x, c, 0.0),
+        h if h < 180.0 => (0.0, c, x),
+        h if h < 240.0 => (0.0, x, c),
+        h if h < 300.0 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (
+        (r1 + m).clamp(0.0, 1.0),
+        (g1 + m).clamp(0.0, 1.0),
+        (b1 + m).clamp(0.0, 1.0),
+    )
 }
 
 /// Mouse-transparent falling snow overlay for Winter Mode (batched native quads, 0 allocations).
