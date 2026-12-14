@@ -139,6 +139,7 @@ impl AudioEngine {
                     opened_device_name: Option<String>,
                     active_sink: Option<Arc<Sink>>,
                     active_cancel: Option<Arc<AtomicBool>>,
+                    active_fading_out: Option<Arc<AtomicBool>>,
                     fading_out_cancel: Option<Arc<AtomicBool>>,
                     current_stream: Option<(String, StreamProtocol, String)>,
                     current_local_file: Option<(PathBuf, String)>,
@@ -182,6 +183,9 @@ impl AudioEngine {
                     fn stop_active(&mut self) {
                         self.fade_gen.fetch_add(1, Ordering::Relaxed);
                         self.stop_fading_out();
+                        if let Some(prev_fading) = self.active_fading_out.take() {
+                            prev_fading.store(true, Ordering::Relaxed);
+                        }
                         if let Some(prev_cancel) = self.active_cancel.take() {
                             prev_cancel.store(true, Ordering::Relaxed);
                         }
@@ -200,6 +204,11 @@ impl AudioEngine {
                         let Some(prev_sink) = self.active_sink.take() else {
                             return;
                         };
+                        // Silence EOF notifications & position/bass telemetry on the outgoing track
+                        // so its natural end during fade-out NEVER skips the incoming track!
+                        if let Some(prev_fading) = self.active_fading_out.take() {
+                            prev_fading.store(true, Ordering::Relaxed);
+                        }
                         let prev_cancel = self.active_cancel.take();
                         let abort_flag = Arc::new(AtomicBool::new(false));
                         self.fading_out_cancel = Some(abort_flag.clone());
@@ -263,12 +272,12 @@ impl AudioEngine {
                                 } else {
                                     sink.set_volume(target_vol);
                                 }
-                                sink.append(
-                                    source.into_buffered(
-                                        self.shared_eq.clone(),
-                                        self.bass_level.clone(),
-                                    ),
-                                );
+                                let is_fading_out = Arc::new(AtomicBool::new(false));
+                                sink.append(source.into_buffered(
+                                    self.shared_eq.clone(),
+                                    self.bass_level.clone(),
+                                    is_fading_out.clone(),
+                                ));
                                 if start_paused {
                                     sink.pause();
                                 } else {
@@ -302,6 +311,7 @@ impl AudioEngine {
                                 }
                                 self.active_sink = Some(sink);
                                 self.active_cancel = Some(cancel_flag);
+                                self.active_fading_out = Some(is_fading_out);
                             }
                             Err(err) => {
                                 error!("Failed to create audio sink: {err}");
@@ -335,6 +345,7 @@ impl AudioEngine {
                     opened_device_name: initial_opened_name,
                     active_sink: None,
                     active_cancel: None,
+                    active_fading_out: None,
                     fading_out_cancel: None,
                     current_stream: None,
                     current_local_file: None,

@@ -356,6 +356,7 @@ impl SymphoniaStreamSource {
         mut self,
         shared_eq: Arc<SharedEqParams>,
         bass_level: Arc<AtomicU32>,
+        is_fading_out: Arc<AtomicBool>,
     ) -> BufferedPcmSource {
         const CHUNK_SAMPLES: usize = 4096;
         const BUFFER_CHUNKS: usize = 64; // ~3.0s stereo 44.1kHz PCM in RAM (~1 MB)
@@ -438,6 +439,7 @@ impl SymphoniaStreamSource {
             shared_eq,
             eq_bank,
             bass_level,
+            is_fading_out,
             bass_alpha,
             bass_lp1: 0.0,
             bass_lp2: 0.0,
@@ -465,6 +467,7 @@ pub struct BufferedPcmSource {
     shared_eq: Arc<SharedEqParams>,
     eq_bank: EqFilterBank,
     bass_level: Arc<AtomicU32>,
+    is_fading_out: Arc<AtomicBool>,
     bass_alpha: f32,
     bass_lp1: f32,
     bass_lp2: f32,
@@ -474,7 +477,9 @@ pub struct BufferedPcmSource {
 impl Drop for BufferedPcmSource {
     fn drop(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
-        self.bass_level.store(0, Ordering::Relaxed);
+        if !self.is_fading_out.load(Ordering::Relaxed) {
+            self.bass_level.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -508,7 +513,10 @@ impl Iterator for BufferedPcmSource {
                     self.idx = 0;
                 }
                 Err(_) => {
-                    if !self.finished_sent && !self.cancel_flag.load(Ordering::Relaxed) {
+                    if !self.finished_sent
+                        && !self.cancel_flag.load(Ordering::Relaxed)
+                        && !self.is_fading_out.load(Ordering::Relaxed)
+                    {
                         self.finished_sent = true;
                         self.finished_flag.store(true, Ordering::Relaxed);
                         self.finished_notify.notify_one();
@@ -536,12 +544,13 @@ impl Iterator for BufferedPcmSource {
 
         if self.channels > 0 && self.idx.is_multiple_of(self.channels as usize) {
             self.emitted_frames += 1;
-            if (self.emitted_frames & 0xFF) == 0 {
+            let fading_out = self.is_fading_out.load(Ordering::Relaxed);
+            if !fading_out && (self.emitted_frames & 0xFF) == 0 {
                 let norm = ((self.bass_peak * 2.5).clamp(0.0, 1.0) * 1000.0) as u32;
                 self.bass_level.store(norm, Ordering::Relaxed);
                 self.bass_peak = 0.0;
             }
-            if (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {
+            if !fading_out && (self.emitted_frames & 0x3FF) == 0 && self.sample_rate > 0 {
                 let played_ms = (self.emitted_frames * 1000) / (self.sample_rate as u64);
                 let base_ms = self.base_offset_ms.load(Ordering::Relaxed);
                 self.position_ms
