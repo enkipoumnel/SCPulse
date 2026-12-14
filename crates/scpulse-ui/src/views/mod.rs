@@ -1,7 +1,9 @@
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{Message, ScPulseUi};
-use iced::widget::{button, column, container, horizontal_space, image, mouse_area, row, text, tooltip};
+use iced::widget::{
+    button, column, container, horizontal_space, image, mouse_area, row, stack, text, tooltip,
+};
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 use std::sync::OnceLock;
 
@@ -145,7 +147,36 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .padding(0)
     .style(theme::window_control_button(true));
 
-    let controls = row![min_btn, max_btn, close_btn]
+    let winter_active = app.config.winter_mode;
+    let winter_btn = tip(
+        button(
+            container(widgets::icon(
+                IconKind::Snowflake,
+                14.0,
+                if winter_active {
+                    iced::Color::from_rgb(125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0)
+                } else {
+                    theme::TEXT_MUTED
+                },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleWinterMode(!winter_active))
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(26.0))
+        .padding(0)
+        .style(theme::window_control_button(false)),
+        if winter_active {
+            "Зимний стиль: Вкл (выключить снег)"
+        } else {
+            "Включить зимний стиль со снегом"
+        },
+    );
+
+    let controls = row![winter_btn, min_btn, max_btn, close_btn]
         .spacing(4)
         .align_y(Alignment::Center)
         .padding(Padding {
@@ -206,11 +237,23 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    container(root)
+    let root_container = container(root)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::app_root)
-        .into()
+        .style(if app.config.winter_mode {
+            theme::app_root_winter
+        } else {
+            theme::app_root
+        });
+
+    if app.config.winter_mode {
+        stack![root_container, widgets::snow_overlay(app.bg_time)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        root_container.into()
+    }
 }
 
 // ── Left Sidebar ─────────────────────────────────────────────────────────────

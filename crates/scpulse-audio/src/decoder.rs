@@ -380,8 +380,8 @@ impl SymphoniaStreamSource {
                         fn GetCurrentThread() -> isize;
                         fn SetThreadPriority(h_thread: isize, priority: i32) -> i32;
                     }
-                    // THREAD_PRIORITY_ABOVE_NORMAL (1): keeps decoder fed during Alt+Tab / focus spikes
-                    // without ever competing with high-priority game render threads.
+                    // SAFETY: `GetCurrentThread()` returns a valid pseudo-handle for this OS thread,
+                    // and `SetThreadPriority(..., 1)` (THREAD_PRIORITY_ABOVE_NORMAL) is a safe Win32 call.
                     unsafe {
                         let _ = SetThreadPriority(GetCurrentThread(), 1);
                     }
@@ -474,8 +474,8 @@ impl Iterator for BufferedPcmSource {
                     fn GetCurrentThread() -> isize;
                     fn SetThreadPriority(h_thread: isize, priority: i32) -> i32;
                 }
-                // THREAD_PRIORITY_HIGHEST (2) on the real-time WASAPI playback thread prevents
-                // Windows 11 foreground focus switches (Alt+Tab) from starving audio callbacks.
+                // SAFETY: `GetCurrentThread()` returns a valid pseudo-handle for this WASAPI thread,
+                // and `SetThreadPriority(..., 2)` (THREAD_PRIORITY_HIGHEST) is a safe Win32 call.
                 unsafe {
                     let _ = SetThreadPriority(GetCurrentThread(), 2);
                 }

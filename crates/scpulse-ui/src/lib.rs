@@ -153,6 +153,7 @@ pub enum Message {
     ClearAudioCache,
     SelectOutputDevice(Option<String>),
     ToggleAutostart(bool),
+    ToggleWinterMode(bool),
 
     // Real-time 5-band Equalizer
     ToggleEqualizer(bool),
@@ -818,6 +819,7 @@ impl ScPulseUi {
             if self.is_smooth_scrolling {
                 subs.push(window::frames().map(Message::FrameTick));
             } else if self.fullscreen_player
+                || self.config.winter_mode
                 || (self.snapshot.status == PlaybackStatus::Playing && lyrics_visible)
             {
                 subs.push(

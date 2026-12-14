@@ -42,6 +42,7 @@ pub enum IconKind {
     ExternalLink,
     WinMinimize,
     WinMaximize,
+    Snowflake,
 }
 
 fn svg_handle(kind: IconKind) -> svg::Handle {
@@ -144,6 +145,9 @@ fn svg_handle(kind: IconKind) -> svg::Handle {
         ),
         IconKind::ExternalLink => cached_svg!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>"##
+        ),
+        IconKind::Snowflake => cached_svg!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/><line x1="19.07" y1="4.93" x2="4.93" y2="19.07"/><path d="m10 4 2 2 2-2"/><path d="m10 20 2-2 2 2"/><path d="m4 10 2 2-2 2"/><path d="m20 10-2 2 2 2"/></svg>"##
         ),
     }
 }
@@ -406,12 +410,10 @@ where
                     }
                 }
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if state.dragging {
-                    state.dragging = false;
-                    shell.publish(seek.on_commit.clone());
-                    return event::Status::Captured;
-                }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                shell.publish(seek.on_commit.clone());
+                return event::Status::Captured;
             }
             _ => {}
         }
@@ -614,12 +616,10 @@ where
                     }
                 }
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if state.dragging {
-                    state.dragging = false;
-                    shell.publish(self.on_commit.clone());
-                    return event::Status::Captured;
-                }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                shell.publish(self.on_commit.clone());
+                return event::Status::Captured;
             }
             _ => {}
         }
@@ -973,7 +973,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
             (168.0 / 255.0, 85.0 / 255.0, 247.0 / 255.0),
             (118.0 / 255.0, 52.0 / 255.0, 198.0 / 255.0),
         ];
-        for i in 0..4usize {
+        for (i, &(r, g, b)) in mist_palette.iter().enumerate() {
             let fi = i as f32;
             let cx = bounds.x
                 + inset
@@ -985,7 +985,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
             let h = (inner_h * (0.26 + 0.05 * ((fi + 1.0) % 2.0))).min(inner_h - 12.0);
             let x = (cx - w * 0.5).clamp(bounds.x + inset, bounds.x + bounds.width - inset - w);
             let y = (cy - h * 0.5).clamp(bounds.y + inset, bounds.y + bounds.height - inset - h);
-            let (r, g, b) = mist_palette[i];
             let alpha = (0.038 + 0.012 * (t * 0.5 + fi).sin()) * energy;
             renderer.fill_quad(
                 Quad {
@@ -1045,7 +1044,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
                 + rf * 1.35)
                 .sin()
                 * (0.058 + 0.014 * (rf % 2.0));
-            let wave2 = (x_norm * std::f32::consts::TAU * 2.4 + t * 0.34 + u2 * 6.28).cos() * 0.018;
+            let wave2 = (x_norm * std::f32::consts::TAU * 2.4
+                + t * 0.34
+                + u2 * std::f32::consts::TAU)
+                .cos()
+                * 0.018;
             // Tight Gaussian-like ribbon spread around the wind stream
             let spread = ((u2 + u3) - 1.0) * 0.055;
             let y_norm = (ribbon_centers[r_idx] + wave1 + wave2 + spread).rem_euclid(1.0);
@@ -1109,7 +1112,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
             let x_norm = (u0 as f64 + self.time * speed as f64).rem_euclid(1.0) as f32;
             let y_drift = (u1 as f64
                 + self.time * (0.004 + u3 as f64 * 0.008)
-                + ((x_norm * 5.0 + t * 0.4 + u2 * 6.28).sin() * 0.028) as f64)
+                + ((x_norm * 5.0 + t * 0.4 + u2 * std::f32::consts::TAU).sin() * 0.028) as f64)
                 .rem_euclid(1.0) as f32;
 
             let size = 1.4 + u3 * 2.1;
@@ -1128,6 +1131,132 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
                         x: px,
                         y: py,
                         width: grain_w,
+                        height: size,
+                    },
+                    border: Border {
+                        radius: (size * 0.5).into(),
+                        ..Default::default()
+                    },
+                    ..Quad::default()
+                },
+                Background::Color(Color::from_rgba(r, g, b, alpha)),
+            );
+        }
+    }
+}
+
+/// Mouse-transparent falling snow overlay for Winter Mode (batched native quads, 0 allocations).
+pub fn snow_overlay<'a, Message: 'a>(time: f64) -> Element<'a, Message> {
+    Element::new(SnowOverlay { time })
+}
+
+struct SnowOverlay {
+    time: f64,
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SnowOverlay {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &self,
+        _tree: &mut widget::Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _tree: &widget::Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let bounds = layout.bounds();
+        if bounds.width < 16.0 || bounds.height < 16.0 {
+            return;
+        }
+
+        let t = self.time as f32;
+        // Subtle frosty ice-blue vignette bar along top edge
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: 3.0,
+                },
+                ..Quad::default()
+            },
+            Background::Color(Color::from_rgba(147.0 / 255.0, 197.0 / 255.0, 1.0, 0.35)),
+        );
+
+        let snow_colors: [(f32, f32, f32); 4] = [
+            (186.0 / 255.0, 230.0 / 255.0, 1.0), // frosty sky-ice
+            (224.0 / 255.0, 242.0 / 255.0, 1.0), // pale winter blue
+            (237.0 / 255.0, 233.0 / 255.0, 1.0), // soft lavender snow
+            (1.0, 1.0, 1.0),                     // pure snow white
+        ];
+
+        const FLAKES: usize = 115;
+        for i in 0..FLAKES {
+            let base = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x517c_c1b7_2722_0a95;
+            let u0 = sand_unit(base ^ 1);
+            let u1 = sand_unit(base ^ 2);
+            let u2 = sand_unit(base ^ 3);
+            let u3 = sand_unit(base ^ 4);
+
+            let layer = i % 3;
+            let fall_speed = match layer {
+                0 => 0.028 + u1 * 0.018,
+                1 => 0.048 + u1 * 0.024,
+                _ => 0.072 + u1 * 0.032,
+            };
+            let wind_speed = match layer {
+                0 => 0.006,
+                1 => 0.012,
+                _ => 0.018,
+            };
+
+            let y_norm = (u1 as f64 + self.time * fall_speed as f64).rem_euclid(1.0) as f32;
+            let sway = (t * (0.8 + u2 * 1.1) + u0 * std::f32::consts::TAU).sin()
+                * (0.012 + (layer as f32) * 0.008);
+            let x_norm =
+                (u0 as f64 + self.time * wind_speed + sway as f64).rem_euclid(1.0) as f32;
+
+            let size = match layer {
+                0 => 2.0 + u3 * 1.0,
+                1 => 3.0 + u3 * 1.4,
+                _ => 4.2 + u3 * 2.0,
+            };
+
+            let px = bounds.x + x_norm * (bounds.width - size);
+            let py = bounds.y + y_norm * (bounds.height - size);
+
+            let v_fade = (y_norm * 14.0).min(1.0).min(((1.0 - y_norm) * 14.0).min(1.0));
+            let base_alpha = match layer {
+                0 => 0.28,
+                1 => 0.48,
+                _ => 0.72,
+            };
+            let alpha = (base_alpha * v_fade).clamp(0.02, 0.85);
+            let (r, g, b) = snow_colors[i % snow_colors.len()];
+
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        x: px,
+                        y: py,
+                        width: size,
                         height: size,
                     },
                     border: Border {

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SCPulse
+GenericName=SoundCloud Player
+Comment=Ultra-lightweight native Rust SoundCloud player for gamers
+Exec=scpulse gui
+Icon=audio-x-generic
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=soundcloud;music;player;audio;stream;gaming;
+StartupNotify=false

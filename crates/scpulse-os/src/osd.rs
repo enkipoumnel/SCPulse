@@ -211,9 +211,9 @@ unsafe extern "system" fn osd_wnd_proc(
             DeleteObject(accent_brush as _);
 
             // Subtle rounded violet border #5C3E98
-            let border_pen = CreatePen(PS_SOLID as i32, 1, rgb(92, 62, 152));
+            let border_pen = CreatePen(PS_SOLID, 1, rgb(92, 62, 152));
             let old_pen = SelectObject(hdc, border_pen as _);
-            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH as i32));
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
             RoundRect(hdc, 0, 0, OSD_WIDTH, OSD_HEIGHT, 14, 14);
             SelectObject(hdc, old_brush);
             SelectObject(hdc, old_pen);

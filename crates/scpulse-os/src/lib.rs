@@ -385,34 +385,56 @@ mod platform {
         pub fn shutdown(&self) {}
     }
 
-    /// If another SCPulse instance is already running (e.g. hidden in System Tray / Game Mode),
-    /// asks it to reopen & focus its window and returns `true` so the new process can exit cleanly.
-    pub fn focus_existing_instance() -> bool {
-        let class_name = to_wide("SCPulseHostClass");
-        // SAFETY: `class_name` is a valid NUL-terminated UTF-16 string; `FindWindowW` and
-        // `PostMessageW` are thread-safe Win32 calls.
-        unsafe {
-            let existing = FindWindowW(class_name.as_ptr(), null());
-            if !existing.is_null() {
-                PostMessageW(existing, WM_COMMAND, tray::MENU_OPEN_UI, 0);
-                return true;
-            }
-        }
-        false
-    }
-
     pub fn spawn_os_integrations(
         config: AppConfig,
         _cmd_tx: mpsc::UnboundedSender<PlayerCommand>,
-        event_rx: broadcast::Receiver<CoreEvent>,
+        mut event_rx: broadcast::Receiver<CoreEvent>,
         _ui_tx: Option<mpsc::UnboundedSender<UiWindowCommand>>,
     ) -> OsIntegrationGuard {
         if config.discord_rpc_enabled {
-            discord::spawn_discord_rpc(event_rx);
+            discord::spawn_discord_rpc(event_rx.resubscribe());
+        }
+        if config.osd_enabled {
+            let timeout_ms = config.osd_duration_ms.clamp(1000, 10_000).to_string();
+            tokio::spawn(async move {
+                loop {
+                    match event_rx.recv().await {
+                        Ok(CoreEvent::ShowOsdToast {
+                            title,
+                            subtitle,
+                            liked,
+                            ..
+                        }) => {
+                            let summary = if liked {
+                                format!("♥ {title}")
+                            } else {
+                                title
+                            };
+                            let _ = tokio::process::Command::new("notify-send")
+                                .args([
+                                    "-a",
+                                    "SCPulse",
+                                    "-t",
+                                    &timeout_ms,
+                                    "-h",
+                                    "string:x-canonical-private-synchronous:scpulse-now-playing",
+                                    &summary,
+                                    &subtitle,
+                                ])
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn();
+                        }
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
         }
         info!(
-            "Linux OS integration layer active (Discord RPC: {})",
-            config.discord_rpc_enabled
+            "Linux OS integration layer active (Discord RPC: {}, Desktop OSD: {})",
+            config.discord_rpc_enabled, config.osd_enabled
         );
         OsIntegrationGuard
     }

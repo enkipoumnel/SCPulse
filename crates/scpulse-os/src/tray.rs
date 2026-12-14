@@ -513,8 +513,8 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             // Menu items
             let hover_brush = CreateSolidBrush(rgb(48, 34, 86));
             let danger_hover_brush = CreateSolidBrush(rgb(74, 28, 48));
-            let null_pen = CreatePen(PS_SOLID as i32, 1, rgb(48, 34, 86));
-            let danger_pen = CreatePen(PS_SOLID as i32, 1, rgb(110, 44, 70));
+            let null_pen = CreatePen(PS_SOLID, 1, rgb(48, 34, 86));
+            let danger_pen = CreatePen(PS_SOLID, 1, rgb(110, 44, 70));
 
             let mut cur_y = HEADER_HEIGHT + PAD_Y;
             for (idx, row) in MENU_ROWS.iter().enumerate() {
@@ -642,9 +642,9 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             }
 
             // Outer rounded purple border #583C92
-            let border_pen = CreatePen(PS_SOLID as i32, 1, rgb(88, 60, 146));
+            let border_pen = CreatePen(PS_SOLID, 1, rgb(88, 60, 146));
             let old_pen = SelectObject(hdc, border_pen as _);
-            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH as i32));
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
             RoundRect(hdc, 0, 0, MENU_WIDTH, menu_h, 14, 14);
             SelectObject(hdc, old_brush);
             SelectObject(hdc, old_pen);

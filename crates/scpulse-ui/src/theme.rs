@@ -49,6 +49,23 @@ pub fn app_root(_theme: &Theme) -> container::Style {
     }
 }
 
+pub fn app_root_winter(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb(
+            8.0 / 255.0,
+            12.0 / 255.0,
+            22.0 / 255.0,
+        ))),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: Color::from_rgba(147.0 / 255.0, 197.0 / 255.0, 1.0, 0.32),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn main_shell_box(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_APP)),

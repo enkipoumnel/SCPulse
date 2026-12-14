@@ -92,6 +92,9 @@ pub struct AppConfig {
     /// Real-time 5-band audio equalizer settings.
     #[serde(default)]
     pub equalizer: EqSettings,
+    /// Festive Winter Mode with falling snow overlay and frosty ice-violet accents.
+    #[serde(default)]
+    pub winter_mode: bool,
 }
 
 fn default_true() -> bool {
@@ -120,6 +123,7 @@ impl Default for AppConfig {
             autostart_minimized: false,
             hotkeys: HotkeyConfig::default(),
             equalizer: EqSettings::default(),
+            winter_mode: false,
         }
     }
 }

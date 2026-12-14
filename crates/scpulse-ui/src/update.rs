@@ -137,11 +137,11 @@ impl ScPulseUi {
                     .clamp(0.001, 0.05);
                 self.last_frame = Some(now);
 
-                if self.fullscreen_player {
+                if self.fullscreen_player || self.config.winter_mode {
                     let bg_speed = if self.snapshot.status == PlaybackStatus::Playing {
                         1.0
                     } else {
-                        0.42
+                        0.45
                     };
                     self.bg_time += (dt as f64) * bg_speed;
                 }
@@ -874,6 +874,13 @@ impl ScPulseUi {
             }
             Message::ToggleDiscordRpc(v) => {
                 self.config.discord_rpc_enabled = v;
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));
+                Task::none()
+            }
+            Message::ToggleWinterMode(v) => {
+                self.config.winter_mode = v;
                 let _ = self
                     .cmd_tx
                     .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));
