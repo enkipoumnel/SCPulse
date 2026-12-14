@@ -1050,7 +1050,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BassNationParticl
             0.0
         };
         let origin_x = bounds.x + bounds.width * 0.255 + (t * 47.0).sin() * shake;
-        let origin_y = bounds.y + bounds.height * 0.435 + (t * 53.0 + 1.1).cos() * shake;
+        let origin_y = bounds.y + bounds.height * 0.415 + (t * 53.0 + 1.1).cos() * shake;
         let max_radius = (bounds.width * 0.85).hypot(bounds.height * 0.72);
 
         // Dual-tone harmonic palette: primary cover accent + analogous hue-shifted secondary
@@ -1072,14 +1072,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BassNationParticl
             mix_white(ar, ag, ab, 0.82),
         ];
 
-        // Helper closure to draw a clipped soft circle/ring quad
-        let draw_disc = |renderer: &mut iced::Renderer,
-                         cx: f32,
-                         cy: f32,
-                         diam: f32,
-                         color: Color,
-                         border_color: Option<(Color, f32)>| {
-            let half = diam * 0.5;
+        // Helper closure to draw a clipped rounded quad (circle when radius == size*0.5, rounded square otherwise)
+        let draw_box = |renderer: &mut iced::Renderer,
+                        cx: f32,
+                        cy: f32,
+                        size: f32,
+                        radius: f32,
+                        color: Color,
+                        border_color: Option<(Color, f32)>| {
+            let half = size * 0.5;
             if cx + half < min_x || cx - half > max_x || cy + half < min_y || cy - half > max_y {
                 return;
             }
@@ -1089,88 +1090,108 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BassNationParticl
                     bounds: Rectangle {
                         x: cx - half,
                         y: cy - half,
-                        width: diam,
-                        height: diam,
+                        width: size,
+                        height: size,
                     },
                     border: Border {
                         color: bc,
                         width: bw,
-                        radius: half.into(),
+                        radius: radius.into(),
                     },
                     ..Quad::default()
                 },
                 Background::Color(color),
             );
         };
+        let draw_disc = |renderer: &mut iced::Renderer,
+                         cx: f32,
+                         cy: f32,
+                         diam: f32,
+                         color: Color,
+                         border_color: Option<(Color, f32)>| {
+            draw_box(renderer, cx, cy, diam, diam * 0.5, color, border_color);
+        };
 
-        // 2. Multi-layer volumetric cover aura (soft concentric bloom pulsing behind album art)
+        // 2. Multi-layer volumetric SQUARE cover aura pulsing behind the 280x280 album art
         for ring_i in 0..4usize {
             let rf = ring_i as f32;
-            let diam = (230.0 + rf * 64.0) * (1.0 + kick * (0.14 + rf * 0.03));
+            let sq_size = (292.0 + rf * 56.0) * (1.0 + kick * (0.10 + rf * 0.025));
+            let corner_r = 16.0 + rf * 8.0;
             let a = ((0.085 - rf * 0.017) * (0.65 + kick * 1.1) * energy).clamp(0.01, 0.22);
             let (gr, gg, gb) = if ring_i % 2 == 0 {
                 (ar, ag, ab)
             } else {
                 (sr, sg, sb)
             };
-            draw_disc(
+            draw_box(
                 renderer,
                 origin_x,
                 origin_y,
-                diam,
+                sq_size,
+                corner_r,
                 Color::from_rgba(gr, gg, gb, a),
                 None,
             );
         }
 
-        // 3. Two staggered expanding bass shockwave rings radiating outward from the cover
+        // 3. Two staggered expanding SQUARE bass shockwave frames radiating outward from the cover
         for wave_i in 0..2usize {
             let phase = (self.bass_travel * 0.34 + wave_i as f64 * 0.5).rem_euclid(1.0) as f32;
-            let ring_r = 118.0 + phase * phase * 260.0;
-            let ring_alpha = ((1.0 - phase).powf(1.6) * (0.12 + kick * 0.42) * energy).clamp(0.0, 0.52);
+            let sq_size = 286.0 + phase * phase * 340.0;
+            let corner_r = 12.0 + phase * 18.0;
+            let ring_alpha =
+                ((1.0 - phase).powf(1.6) * (0.14 + kick * 0.44) * energy).clamp(0.0, 0.56);
             if ring_alpha > 0.015 {
                 let (rr, rg, rb) = if wave_i == 0 {
                     mix_white(ar, ag, ab, 0.35)
                 } else {
                     mix_white(sr, sg, sb, 0.35)
                 };
-                draw_disc(
+                draw_box(
                     renderer,
                     origin_x,
                     origin_y,
-                    ring_r * 2.0,
+                    sq_size,
+                    corner_r,
                     Color::TRANSPARENT,
-                    Some((Color::from_rgba(rr, rg, rb, ring_alpha), 1.5 + kick * 1.5)),
+                    Some((Color::from_rgba(rr, rg, rb, ring_alpha), 1.5 + kick * 1.6)),
                 );
             }
         }
 
-        // 4. 48-node circular Bass-Nation spectrum halo orbiting around the album cover
-        const RING_NODES: usize = 48;
-        let base_ring_r = 128.0 + kick * 14.0;
-        for i in 0..RING_NODES {
-            let frac = i as f32 / RING_NODES as f32;
-            let theta = frac * std::f32::consts::TAU + t * 0.14;
-            // Symmetric harmonic modulation (classic circular audio visualizer symmetry)
-            let sym = (frac * std::f32::consts::TAU * 3.0 - t * 3.2).sin().abs() * 0.55
-                + (frac * std::f32::consts::TAU * 7.0 + t * 4.8).cos().abs() * 0.45;
-            let spike = (4.0 + sym * (12.0 + kick * 36.0)) * energy;
-            let r_outer = base_ring_r + spike;
-            let nx = origin_x + theta.cos() * r_outer;
-            let ny = origin_y + theta.sin() * r_outer;
-            let dot_sz = 2.6 + kick * 2.8 + sym * 1.6;
+        // 4. 56-node SQUARE perimeter Bass-Nation equalizer framing the 280x280 album cover
+        const PER_SIDE: usize = 14;
+        const TOTAL_NODES: usize = PER_SIDE * 4;
+        let half_frame = 152.0 + kick * 11.0;
+        for i in 0..TOTAL_NODES {
+            let side = i / PER_SIDE;
+            let s_idx = i % PER_SIDE;
+            let u = (s_idx as f32 + 0.5) / PER_SIDE as f32; // 0..1 along edge
+            let frac = i as f32 / TOTAL_NODES as f32;
+            let sym = (frac * std::f32::consts::TAU * 4.0 - t * 3.4).sin().abs() * 0.55
+                + (frac * std::f32::consts::TAU * 8.0 + t * 5.0).cos().abs() * 0.45;
+            let spike = (3.0 + sym * (10.0 + kick * 32.0)) * energy;
+            let span = (u * 2.0 - 1.0) * (half_frame - 6.0);
+
+            let (nx, ny) = match side {
+                0 => (origin_x + span, origin_y - half_frame - spike), // top edge -> up
+                1 => (origin_x + half_frame + spike, origin_y + span), // right edge -> right
+                2 => (origin_x - span, origin_y + half_frame + spike), // bottom edge -> down
+                _ => (origin_x - half_frame - spike, origin_y - span), // left edge -> left
+            };
+
+            let dot_sz = 2.6 + kick * 2.6 + sym * 1.5;
             let (nr, ng, nb) = if i % 2 == 0 {
                 mix_white(ar, ag, ab, 0.45)
             } else {
                 mix_white(sr, sg, sb, 0.40)
             };
-            let na = ((0.35 + sym * 0.35 + kick * 0.35) * energy).clamp(0.10, 0.92);
-            // Soft outer glow + crisp bright center dot
+            let na = ((0.36 + sym * 0.34 + kick * 0.36) * energy).clamp(0.10, 0.94);
             draw_disc(
                 renderer,
                 nx,
                 ny,
-                dot_sz * 2.4,
+                dot_sz * 2.3,
                 Color::from_rgba(nr, ng, nb, na * 0.22),
                 None,
             );

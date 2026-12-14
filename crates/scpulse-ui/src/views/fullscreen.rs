@@ -71,8 +71,8 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     let cover = widgets::track_cover(
         seed,
         art_handle,
-        Length::Fixed(220.0),
-        Length::Fixed(220.0),
+        Length::Fixed(280.0),
+        Length::Fixed(280.0),
         22.0,
     );
 
