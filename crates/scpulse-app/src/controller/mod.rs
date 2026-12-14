@@ -552,6 +552,7 @@ impl CoreController {
                 self.config.discord_rpc_enabled = updated.discord_rpc_enabled;
                 self.config.offline_cache_enabled = updated.offline_cache_enabled;
                 self.config.offline_cache_max_mb = updated.offline_cache_max_mb;
+                self.config.winter_mode = updated.winter_mode;
                 if let Err(err) = self.db.save_config(&self.config) {
                     warn!("Failed to persist updated config: {err}");
                 }

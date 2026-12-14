@@ -966,45 +966,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SandBackground {
         let inner_w = (bounds.width - inset * 2.0).max(1.0);
         let inner_h = (bounds.height - inset * 2.0).max(1.0);
 
-        // 2. Soft drifting obsidian-violet atmospheric dune mist (4 subtle glow bands)
-        let mist_palette: [(f32, f32, f32); 4] = [
-            (92.0 / 255.0, 45.0 / 255.0, 168.0 / 255.0),
-            (139.0 / 255.0, 76.0 / 255.0, 232.0 / 255.0),
-            (168.0 / 255.0, 85.0 / 255.0, 247.0 / 255.0),
-            (118.0 / 255.0, 52.0 / 255.0, 198.0 / 255.0),
-        ];
-        for (i, &(r, g, b)) in mist_palette.iter().enumerate() {
-            let fi = i as f32;
-            let cx = bounds.x
-                + inset
-                + inner_w * (0.18 + 0.22 * fi + 0.08 * (t * (0.14 + fi * 0.03) + fi * 1.7).sin());
-            let cy = bounds.y
-                + inset
-                + inner_h * (0.24 + 0.18 * fi + 0.07 * (t * (0.18 + fi * 0.04) + fi * 2.3).cos());
-            let w = (inner_w * (0.34 + 0.06 * (fi % 2.0))).min(inner_w - 12.0);
-            let h = (inner_h * (0.26 + 0.05 * ((fi + 1.0) % 2.0))).min(inner_h - 12.0);
-            let x = (cx - w * 0.5).clamp(bounds.x + inset, bounds.x + bounds.width - inset - w);
-            let y = (cy - h * 0.5).clamp(bounds.y + inset, bounds.y + bounds.height - inset - h);
-            let alpha = (0.038 + 0.012 * (t * 0.5 + fi).sin()) * energy;
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                    },
-                    border: Border {
-                        radius: (h * 0.5).into(),
-                        ..Default::default()
-                    },
-                    ..Quad::default()
-                },
-                Background::Color(Color::from_rgba(r, g, b, alpha)),
-            );
-        }
-
-        // 3. Flowing sand palette (SCPulse dark-violet / amethyst / lavender / orchid quartz)
+        // 2. Flowing sand palette (SCPulse dark-violet / amethyst / lavender / orchid quartz)
         let sand_colors: [(f32, f32, f32); 6] = [
             (84.0 / 255.0, 48.0 / 255.0, 148.0 / 255.0),  // deep royal violet
             (124.0 / 255.0, 58.0 / 255.0, 237.0 / 255.0), // electric amethyst
