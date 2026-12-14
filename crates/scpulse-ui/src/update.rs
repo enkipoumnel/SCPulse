@@ -324,8 +324,31 @@ impl ScPulseUi {
             }
             Message::CoreEvent(ev) => self.handle_core_event(ev),
             Message::SelectTab(tab) => {
-                self.active_tab = tab;
-                self.fullscreen_player = false;
+                if tab == ActiveTab::Equalizer {
+                    if self.active_tab == ActiveTab::Equalizer && !self.fullscreen_player {
+                        // Second click on Equalizer: return to the previous tab / fullscreen view
+                        let back_tab = if self.eq_return_tab == ActiveTab::Equalizer {
+                            ActiveTab::Home
+                        } else {
+                            self.eq_return_tab
+                        };
+                        self.active_tab = back_tab;
+                        self.fullscreen_player = self.eq_return_fullscreen;
+                    } else {
+                        self.eq_return_tab = if self.active_tab == ActiveTab::Equalizer {
+                            ActiveTab::Home
+                        } else {
+                            self.active_tab
+                        };
+                        self.eq_return_fullscreen = self.fullscreen_player;
+                        self.active_tab = ActiveTab::Equalizer;
+                        self.fullscreen_player = false;
+                    }
+                } else {
+                    self.active_tab = tab;
+                    self.fullscreen_player = false;
+                }
+                let current_tab = self.active_tab;
                 self.list_page = 0;
                 self.confirm_logout = false;
                 self.confirm_clear_cache = false;
@@ -336,7 +359,7 @@ impl ScPulseUi {
                     main_scroll_id(),
                     scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
                 );
-                if tab == ActiveTab::Lyrics {
+                if current_tab == ActiveTab::Lyrics {
                     if let Some(track) = self.snapshot.current_track.clone() {
                         return Task::batch([
                             reset_scroll,
