@@ -150,7 +150,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 .on_toggle(Message::ToggleWinterMode)
                 .style(theme::accent_toggler),
             toggler(app.config.fullscreen_visualizer)
-                .label("Визуализация в полноэкранном режиме (частицы Bass Nation и движение обложки)")
+                .label("Плавное движение в полноэкранном режиме (дыхание фона и обложки)")
                 .on_toggle(Message::ToggleFullscreenVisualizer)
                 .style(theme::accent_toggler),
             toggler(app.config.osd_enabled)

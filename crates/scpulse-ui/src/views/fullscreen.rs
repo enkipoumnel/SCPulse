@@ -52,9 +52,9 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
 
     let viz_toggle_btn = button(
         text(if viz_enabled {
-            "Визуализация: Вкл"
+            "Движение: Вкл"
         } else {
-            "Визуализация: Выкл"
+            "Движение: Выкл"
         })
         .size(11),
     )
@@ -105,15 +105,18 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .spacing(10)
     .align_y(Alignment::Center);
 
-    // Bass-reactive animated album cover inside a fixed 308x308 slot (zero layout shift on title/wave!)
-    let kick = app.bass_energy * app.bass_energy;
+    // Gentle, smooth floating & subtle breathing motion for the album cover (zero harsh jitter!)
     let t = app.bg_time as f32;
     let (cover_px, dx, dy) = if viz_enabled {
-        let pump = if is_playing { kick * 18.0 } else { 0.0 };
-        let breath = (t * 1.6).sin() * 2.5;
-        let sz = (276.0 + pump + breath).clamp(270.0, 298.0);
-        let float_x = (t * 1.15).sin() * 4.0 + if kick > 0.22 { (t * 43.0).sin() * (kick - 0.22) * 5.0 } else { 0.0 };
-        let float_y = (t * 1.45).cos() * 4.5 + if kick > 0.22 { (t * 49.0).cos() * (kick - 0.22) * 5.0 } else { 0.0 };
+        let soft_pulse = if is_playing {
+            app.bass_energy * 4.5
+        } else {
+            0.0
+        };
+        let breath = (t * 0.95).sin() * 2.5;
+        let sz = (278.0 + soft_pulse + breath).clamp(274.0, 288.0);
+        let float_x = (t * 0.62).sin() * 4.5;
+        let float_y = (t * 0.85).cos() * 5.0;
         (sz, float_x, float_y)
     } else {
         (280.0, 0.0, 0.0)
@@ -320,12 +323,10 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .height(Length::Fill);
 
     if viz_enabled {
-        let particles_layer = widgets::bass_nation_particles(
+        let ambient_layer = widgets::ambient_fullscreen_bg(
             app.bg_time,
-            app.bass_travel,
             app.bass_energy,
             is_playing,
-            seed,
             Some(accent),
             blurred_bg.is_some(),
         );
@@ -335,12 +336,12 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(ContentFit::Fill);
-            stack![blurred_layer, particles_layer, fg]
+            stack![blurred_layer, ambient_layer, fg]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
         } else {
-            stack![particles_layer, fg]
+            stack![ambient_layer, fg]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
