@@ -5,7 +5,7 @@ use crate::{Message, ScPulseUi};
 use iced::widget::{
     button, column, container, horizontal_space, image, row, stack, text, vertical_space,
 };
-use iced::{Alignment, Color, ContentFit, Element, Length};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 use scpulse_core::{format_duration_ms, PlaybackStatus, RepeatMode};
 
 pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
@@ -41,6 +41,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         0.0
     };
     let is_playing = app.snapshot.status == PlaybackStatus::Playing;
+    let viz_enabled = app.config.fullscreen_visualizer;
     let accent = app.cover_accent_for(seed);
     let accent_bright = Color::from_rgb(
         (accent.r + (1.0 - accent.r) * 0.30).clamp(0.0, 1.0),
@@ -48,6 +49,40 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         (accent.b + (1.0 - accent.b) * 0.30).clamp(0.0, 1.0),
     );
     let blurred_bg = app.blurred_artwork_for(seed);
+
+    let viz_toggle_btn = button(
+        text(if viz_enabled {
+            "Визуализация: Вкл"
+        } else {
+            "Визуализация: Выкл"
+        })
+        .size(11),
+    )
+    .on_press(Message::ToggleFullscreenVisualizer(!viz_enabled))
+    .padding([6, 12])
+    .style(move |t, status| {
+        if viz_enabled {
+            let hover_a = if matches!(status, button::Status::Hovered) {
+                0.28
+            } else {
+                0.18
+            };
+            button::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    accent.r, accent.g, accent.b, hover_a,
+                ))),
+                text_color: accent_bright,
+                border: Border {
+                    color: Color::from_rgba(accent.r, accent.g, accent.b, 0.45),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            }
+        } else {
+            theme::pill_subtle_button(t, status)
+        }
+    });
 
     let top_row = row![
         button(
@@ -62,19 +97,50 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
         .padding([7, 12])
         .style(theme::pill_subtle_button),
         horizontal_space(),
+        viz_toggle_btn,
         container(text("Трек во весь экран • Live Lyrics").size(11))
             .padding([5, 12])
             .style(theme::status_pill_custom(accent)),
     ]
+    .spacing(10)
     .align_y(Alignment::Center);
 
-    let cover = widgets::track_cover(
+    // Bass-reactive animated album cover inside a fixed 308x308 slot (zero layout shift on title/wave!)
+    let kick = app.bass_energy * app.bass_energy;
+    let t = app.bg_time as f32;
+    let (cover_px, dx, dy) = if viz_enabled {
+        let pump = if is_playing { kick * 18.0 } else { 0.0 };
+        let breath = (t * 1.6).sin() * 2.5;
+        let sz = (276.0 + pump + breath).clamp(270.0, 298.0);
+        let float_x = (t * 1.15).sin() * 4.0 + if kick > 0.22 { (t * 43.0).sin() * (kick - 0.22) * 5.0 } else { 0.0 };
+        let float_y = (t * 1.45).cos() * 4.5 + if kick > 0.22 { (t * 49.0).cos() * (kick - 0.22) * 5.0 } else { 0.0 };
+        (sz, float_x, float_y)
+    } else {
+        (280.0, 0.0, 0.0)
+    };
+
+    let cover_inner = widgets::track_cover(
         seed,
         art_handle,
-        Length::Fixed(280.0),
-        Length::Fixed(280.0),
+        Length::Fixed(cover_px),
+        Length::Fixed(cover_px),
         22.0,
     );
+    let pad_left = (14.0 + dx).max(0.0);
+    let pad_right = (14.0 - dx).max(0.0);
+    let pad_top = (14.0 + dy).max(0.0);
+    let pad_bottom = (14.0 - dy).max(0.0);
+    let cover = container(cover_inner)
+        .width(Length::Fixed(308.0))
+        .height(Length::Fixed(308.0))
+        .padding(Padding {
+            top: pad_top,
+            right: pad_right,
+            bottom: pad_bottom,
+            left: pad_left,
+        })
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
 
     let full_wave: Element<'_, Message> = if duration_ms > 0 {
         widgets::interactive_waveform_accent(
@@ -253,30 +319,63 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let particles_layer = widgets::bass_nation_particles(
-        app.bg_time,
-        app.bass_travel,
-        app.bass_energy,
-        is_playing,
-        seed,
-        Some(accent),
-        blurred_bg.is_some(),
-    );
+    if viz_enabled {
+        let particles_layer = widgets::bass_nation_particles(
+            app.bg_time,
+            app.bass_travel,
+            app.bass_energy,
+            is_playing,
+            seed,
+            Some(accent),
+            blurred_bg.is_some(),
+        );
 
-    if let Some(bg_handle) = blurred_bg {
-        let blurred_layer = image(bg_handle.clone())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(ContentFit::Fill);
-        stack![blurred_layer, particles_layer, fg]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        if let Some(bg_handle) = blurred_bg {
+            let blurred_layer = image(bg_handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill);
+            stack![blurred_layer, particles_layer, fg]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            stack![particles_layer, fg]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
     } else {
-        stack![particles_layer, fg]
+        // Calm, zero-particle static mode (clean dark obsidian or calm blurred cover)
+        let calm_scrim = container(fg)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if blurred_bg.is_some() {
+                    Color::from_rgba(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0, 0.56)
+                } else {
+                    Color::from_rgb(7.0 / 255.0, 6.0 / 255.0, 11.0 / 255.0)
+                })),
+                border: Border {
+                    color: Color::from_rgba(accent.r, accent.g, accent.b, 0.24),
+                    width: 1.0,
+                    radius: 16.0.into(),
+                },
+                ..Default::default()
+            });
+
+        if let Some(bg_handle) = blurred_bg {
+            let blurred_layer = image(bg_handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill);
+            stack![blurred_layer, calm_scrim]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            calm_scrim.into()
+        }
     }
 }
 

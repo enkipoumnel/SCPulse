@@ -95,6 +95,9 @@ pub struct AppConfig {
     /// Festive Winter Mode with falling snow overlay and frosty ice-violet accents.
     #[serde(default)]
     pub winter_mode: bool,
+    /// Enable Bass-Nation particles, cover pump, and shockwaves in Fullscreen Track view.
+    #[serde(default = "default_true")]
+    pub fullscreen_visualizer: bool,
 }
 
 fn default_true() -> bool {
@@ -124,6 +127,7 @@ impl Default for AppConfig {
             hotkeys: HotkeyConfig::default(),
             equalizer: EqSettings::default(),
             winter_mode: false,
+            fullscreen_visualizer: true,
         }
     }
 }

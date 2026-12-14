@@ -137,7 +137,9 @@ impl ScPulseUi {
                     .clamp(0.001, 0.05);
                 self.last_frame = Some(now);
 
-                if self.fullscreen_player || self.config.winter_mode {
+                if (self.fullscreen_player && self.config.fullscreen_visualizer)
+                    || self.config.winter_mode
+                {
                     let is_playing = self.snapshot.status == PlaybackStatus::Playing;
                     let bg_speed = if is_playing { 1.0 } else { 0.45 };
                     self.bg_time += (dt as f64) * bg_speed;
@@ -893,6 +895,13 @@ impl ScPulseUi {
             }
             Message::ToggleWinterMode(v) => {
                 self.config.winter_mode = v;
+                let _ = self
+                    .cmd_tx
+                    .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));
+                Task::none()
+            }
+            Message::ToggleFullscreenVisualizer(v) => {
+                self.config.fullscreen_visualizer = v;
                 let _ = self
                     .cmd_tx
                     .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));

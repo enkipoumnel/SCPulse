@@ -149,6 +149,10 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 .label("Зимний стиль (падающий снег поверх интерфейса и ледяная рамка)")
                 .on_toggle(Message::ToggleWinterMode)
                 .style(theme::accent_toggler),
+            toggler(app.config.fullscreen_visualizer)
+                .label("Визуализация в полноэкранном режиме (частицы Bass Nation и движение обложки)")
+                .on_toggle(Message::ToggleFullscreenVisualizer)
+                .style(theme::accent_toggler),
             toggler(app.config.osd_enabled)
                 .label("Игровой OSD-оверлей (0% GPU, прозрачен для кликов, не забирает фокус)")
                 .on_toggle(Message::ToggleOsd)
