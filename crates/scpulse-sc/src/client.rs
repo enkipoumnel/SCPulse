@@ -853,16 +853,20 @@ pub fn ranked_transcodings(transcodings: &[Transcoding]) -> Vec<&Transcoding> {
         if t.quality == "hq" {
             pts += 100;
         }
-        // Prefer 160 kbps AAC (`aac_160`) over 128 kbps MP3 (`mp3_0_1`) for noticeably cleaner highs
-        if is_aac && t.preset.contains("160") {
-            pts += 75;
-        } else if is_aac && t.protocol == StreamProtocol::Progressive {
-            pts += 70;
+        // Prefer HLS (`cf-hls-media.sndcdn.com` / `playback.media-streaming.soundcloud.cloud`)
+        // over Progressive (`cf-media.sndcdn.com`, which frequently times out under DPI/Zapret),
+        // and prefer 160 kbps AAC (`aac_160`) over 128 kbps MP3 (`mp3_0_1`) for cleaner highs.
+        if is_aac && t.preset.contains("160") && t.protocol == StreamProtocol::Hls {
+            pts += 80;
+        } else if is_aac && t.preset.contains("160") {
+            pts += 72;
         } else if is_aac && t.protocol == StreamProtocol::Hls {
-            pts += 65;
-        } else if is_mp3 && t.protocol == StreamProtocol::Progressive {
-            pts += 60;
+            pts += 70;
         } else if is_mp3 && t.protocol == StreamProtocol::Hls {
+            pts += 65;
+        } else if is_aac && t.protocol == StreamProtocol::Progressive {
+            pts += 55;
+        } else if is_mp3 && t.protocol == StreamProtocol::Progressive {
             pts += 50;
         }
         pts

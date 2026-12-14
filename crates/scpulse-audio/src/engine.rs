@@ -53,6 +53,12 @@ pub fn list_output_devices() -> Vec<String> {
     devices.filter_map(|d| d.name().ok()).collect()
 }
 
+fn default_output_device_name() -> Option<String> {
+    rodio::cpal::default_host()
+        .default_output_device()
+        .and_then(|d| d.name().ok())
+}
+
 fn open_output_stream(
     preferred_name: Option<&str>,
 ) -> Result<(OutputStream, OutputStreamHandle), String> {
@@ -127,6 +133,8 @@ impl AudioEngine {
                 struct WorkerState {
                     _stream: OutputStream,
                     stream_handle: OutputStreamHandle,
+                    preferred_device: Option<String>,
+                    opened_device_name: Option<String>,
                     active_sink: Option<Sink>,
                     active_cancel: Option<Arc<AtomicBool>>,
                     current_stream: Option<(String, StreamProtocol, String)>,
@@ -137,6 +145,26 @@ impl AudioEngine {
                 }
 
                 impl WorkerState {
+                    fn ensure_output_device_fresh(&mut self) {
+                        // When using System Default (`preferred_device == None`), automatically
+                        // reopen WASAPI OutputStream if Windows switched default headphones/speakers
+                        // (otherwise rodio's old OutputStream silently stops pulling samples -> 00:00 loop!).
+                        if self.preferred_device.is_none() {
+                            let cur_default = default_output_device_name();
+                            if cur_default.is_some() && cur_default != self.opened_device_name {
+                                if let Ok((new_stream, new_handle)) = open_output_stream(None) {
+                                    info!(
+                                        "Default audio output changed ({:?} -> {:?}); reopened audio stream",
+                                        self.opened_device_name, cur_default
+                                    );
+                                    self._stream = new_stream;
+                                    self.stream_handle = new_handle;
+                                    self.opened_device_name = cur_default;
+                                }
+                            }
+                        }
+                    }
+
                     fn stop_active(&mut self) {
                         if let Some(prev_cancel) = self.active_cancel.take() {
                             prev_cancel.store(true, Ordering::Relaxed);
@@ -144,6 +172,7 @@ impl AudioEngine {
                         if let Some(prev_sink) = self.active_sink.take() {
                             prev_sink.stop();
                         }
+                        self.bass_level.store(0, Ordering::Relaxed);
                     }
 
                     fn attach_sink(
@@ -152,7 +181,24 @@ impl AudioEngine {
                         cancel_flag: Arc<AtomicBool>,
                         start_paused: bool,
                     ) {
-                        match Sink::try_new(&self.stream_handle) {
+                        self.ensure_output_device_fresh();
+                        let sink_res = Sink::try_new(&self.stream_handle).or_else(|first_err| {
+                            warn!("WASAPI sink creation failed ({first_err}); reopening output stream");
+                            if let Ok((new_stream, new_handle)) =
+                                open_output_stream(self.preferred_device.as_deref())
+                            {
+                                self._stream = new_stream;
+                                self.stream_handle = new_handle;
+                                self.opened_device_name = self
+                                    .preferred_device
+                                    .clone()
+                                    .or_else(default_output_device_name);
+                                Sink::try_new(&self.stream_handle)
+                            } else {
+                                Err(first_err)
+                            }
+                        });
+                        match sink_res {
                             Ok(sink) => {
                                 sink.set_volume(perceptual_volume(self.current_linear_vol));
                                 sink.append(
@@ -170,13 +216,16 @@ impl AudioEngine {
                                 self.active_cancel = Some(cancel_flag);
                             }
                             Err(err) => {
-                                error!("Failed to create WASAPI audio sink: {err}");
+                                error!("Failed to create audio sink: {err}");
                                 cancel_flag.store(true, Ordering::Relaxed);
                             }
                         }
                     }
                 }
 
+                let initial_opened_name = preferred_device
+                    .clone()
+                    .or_else(default_output_device_name);
                 let (stream, stream_handle) = match open_output_stream(preferred_device.as_deref())
                 {
                     Ok(pair) => {
@@ -194,6 +243,8 @@ impl AudioEngine {
                 let mut state = WorkerState {
                     _stream: stream,
                     stream_handle,
+                    preferred_device,
+                    opened_device_name: initial_opened_name,
                     active_sink: None,
                     active_cancel: None,
                     current_stream: None,
@@ -261,6 +312,8 @@ impl AudioEngine {
                                 Err(err) => {
                                     error!("Stream decode initialization failed: {err}");
                                     cancel_flag.store(true, Ordering::Relaxed);
+                                    track_finished.store(true, Ordering::Relaxed);
+                                    track_finished_notify.notify_one();
                                 }
                             }
                         }
@@ -303,10 +356,13 @@ impl AudioEngine {
                         }
                         WorkerMsg::SetOutputDevice(device_name) => {
                             state.stop_active();
+                            state.preferred_device = device_name.clone();
                             match open_output_stream(device_name.as_deref()) {
                                 Ok((new_stream, new_handle)) => {
                                     state._stream = new_stream;
                                     state.stream_handle = new_handle;
+                                    state.opened_device_name =
+                                        device_name.clone().or_else(default_output_device_name);
                                     info!(
                                         "Switched WASAPI output device to: {}",
                                         device_name.as_deref().unwrap_or("Default System Device")

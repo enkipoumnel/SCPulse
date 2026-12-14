@@ -336,7 +336,12 @@ async fn fetch_segment_with_retry(
         if cancel_flag.load(Ordering::Relaxed) {
             return Err("Segment download cancelled".to_string());
         }
-        match http.get(url).send().await {
+        match http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(7))
+            .send()
+            .await
+        {
             Ok(resp) => match resp.error_for_status() {
                 Ok(ok_resp) => match ok_resp.bytes().await {
                     Ok(bytes) => return Ok(bytes),
