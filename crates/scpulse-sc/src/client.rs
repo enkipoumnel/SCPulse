@@ -77,7 +77,8 @@ impl SoundCloudClient {
             .user_agent(USER_AGENT)
             .default_headers(default_headers)
             .pool_max_idle_per_host(4)
-            .pool_idle_timeout(Duration::from_secs(45))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(15))
             .timeout(Duration::from_secs(15));
 
         if let Some(proxy_str) = proxy_url.filter(|s| !s.trim().is_empty()) {
@@ -180,7 +181,10 @@ impl SoundCloudClient {
         url: &str,
         include_oauth: bool,
     ) -> Result<T, ScError> {
-        for attempt in 0..2 {
+        let mut refreshed_client_id = false;
+        let mut last_http_err: Option<reqwest::Error> = None;
+
+        for attempt in 0..3 {
             let cid = self.ensure_client_id().await?;
             let full_url = append_query_param(url, "client_id", &cid);
 
@@ -195,12 +199,27 @@ impl SoundCloudClient {
                 }
             }
 
-            let resp = req.send().await?;
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(err) => {
+                    warn!(
+                        "Transient SoundCloud network error (attempt {}/3): {err}",
+                        attempt + 1
+                    );
+                    last_http_err = Some(err);
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(350 * (attempt as u64 + 1))).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
             let status = resp.status();
 
             if (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN)
-                && attempt == 0
+                && !refreshed_client_id
             {
+                refreshed_client_id = true;
                 warn!(
                     "SoundCloud API returned {status}; refreshing client_id and retrying once..."
                 );
@@ -226,7 +245,11 @@ impl SoundCloudClient {
             return Ok(resp.json::<T>().await?);
         }
 
-        Err(ScError::Unauthorized(401))
+        if let Some(err) = last_http_err {
+            Err(ScError::Http(err))
+        } else {
+            Err(ScError::Unauthorized(401))
+        }
     }
 
     /// Fetches fresh metadata and `track_authorization` for a single track ID.

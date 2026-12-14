@@ -157,15 +157,24 @@ impl CoreController {
                 }
 
                 self.consecutive_errors = self.consecutive_errors.saturating_add(1);
+                let is_network = matches!(err, scpulse_sc::ScError::Http(_));
                 warn!(
-                    "Could not resolve stream for '{}' ({err}); skip {}/3...",
+                    "Could not resolve stream for '{}' ({err}); skip {}/5...",
                     track.title, self.consecutive_errors
                 );
-                let _ = self.event_tx.send(CoreEvent::Error(err.to_string()));
-                if self.consecutive_errors < 3 && self.queue_index + 1 < self.queue.len() {
+                let _ = self.event_tx.send(CoreEvent::Error(if is_network {
+                    format!(
+                        "Кратковременный обрыв сети при загрузке «{}» — пробуем продолжить…",
+                        track.title
+                    )
+                } else {
+                    err.to_string()
+                }));
+                if self.consecutive_errors < 5 && self.queue_index + 1 < self.queue.len() {
                     let bg_tx = self.bg_tx.clone();
+                    let delay_ms = if is_network { 1200 } else { 400 };
                     tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                         let _ = bg_tx.send(BgResult::RetrySkipTrack {
                             generation: current_gen,
                         });

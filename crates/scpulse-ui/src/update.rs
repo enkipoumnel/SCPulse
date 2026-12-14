@@ -934,6 +934,9 @@ impl ScPulseUi {
                 self.pos_frac_ms = 0.0;
                 self.lyrics_focus_idx = 0.0;
                 self.lyrics_scroll_y = 0.0;
+                if self.pending_captcha.is_none() {
+                    self.status_banner = None;
+                }
                 // Update in-memory history immediately without blocking on redb disk I/O
                 self.history_tracks.retain(|t| t.id != track.id);
                 self.history_tracks.insert(0, (*track).clone());
