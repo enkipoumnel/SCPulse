@@ -373,7 +373,15 @@ impl AudioEngine {
                                 Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
                             let do_crossfade = crossfade_ms > 0
                                 && state.active_sink.as_ref().is_some_and(|s| !s.is_paused());
-                            if !do_crossfade {
+                            if do_crossfade {
+                                // Silence outgoing track's position_ms & EOF immediately while we
+                                // probe the incoming HLS stream so its old timestamp never leaks
+                                // onto the incoming track's progress bar or triggers a double-skip.
+                                if let Some(prev_fading) = state.active_fading_out.as_ref() {
+                                    prev_fading.store(true, Ordering::Relaxed);
+                                }
+                                position_ms.store(start_ms, Ordering::Relaxed);
+                            } else {
                                 state.stop_active();
                                 position_ms.store(start_ms, Ordering::Relaxed);
                             }
@@ -448,7 +456,12 @@ impl AudioEngine {
                             state.current_local_file = Some((path.clone(), mime_type.clone()));
                             let do_crossfade = crossfade_ms > 0
                                 && state.active_sink.as_ref().is_some_and(|s| !s.is_paused());
-                            if !do_crossfade {
+                            if do_crossfade {
+                                if let Some(prev_fading) = state.active_fading_out.as_ref() {
+                                    prev_fading.store(true, Ordering::Relaxed);
+                                }
+                                position_ms.store(0, Ordering::Relaxed);
+                            } else {
                                 state.stop_active();
                                 position_ms.store(0, Ordering::Relaxed);
                             }

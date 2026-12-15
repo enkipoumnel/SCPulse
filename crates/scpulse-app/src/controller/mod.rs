@@ -111,6 +111,7 @@ pub struct CoreController {
     consecutive_errors: u8,
     playback_gen: u64,
     crossfade_triggered_gen: u64,
+    track_started_at: Instant,
     last_seek_at: Option<Instant>,
     rng_seed: u64,
     cmd_rx: mpsc::UnboundedReceiver<PlayerCommand>,
@@ -205,6 +206,7 @@ impl CoreController {
             consecutive_errors: 0,
             playback_gen: 0,
             crossfade_triggered_gen: 0,
+            track_started_at: Instant::now(),
             last_seek_at: None,
             rng_seed,
             cmd_rx,
@@ -256,9 +258,14 @@ impl CoreController {
                             let real_ms = audio.telemetry().position_ms.load(Ordering::Relaxed);
                             let _ = self.event_tx.send(CoreEvent::PositionSync(real_ms));
 
-                            // Trigger smooth equal-power crossfade `crossfade_secs` before track end
+                            // Trigger smooth equal-power crossfade `crossfade_secs` before track end.
+                            // Guard with `track_started_at.elapsed() >= 5s` so the outgoing track's
+                            // final position_ms during HLS probe can NEVER false-trigger a second crossfade!
                             let cf_secs = self.config.crossfade_secs.min(5);
-                            if cf_secs > 0 && self.crossfade_triggered_gen != self.playback_gen {
+                            if cf_secs > 0
+                                && self.crossfade_triggered_gen != self.playback_gen
+                                && self.track_started_at.elapsed() >= Duration::from_secs(5)
+                            {
                                 let cf_ms = (cf_secs as u64) * 1000;
                                 let cur_dur = self
                                     .queue

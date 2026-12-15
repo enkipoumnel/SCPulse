@@ -206,6 +206,7 @@ impl CoreController {
     pub(super) fn on_track_playback_started(&mut self, track: &Track) {
         self.status = PlaybackStatus::Playing;
         self.consecutive_errors = 0;
+        self.track_started_at = Instant::now();
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
