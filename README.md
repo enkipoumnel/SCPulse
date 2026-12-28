@@ -7,7 +7,7 @@
   Личные подборки, синхронные тексты и управление музыкой во время игры.
 </p>
 <p align="center">
-  <a href="https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-windows-x86_64.exe"><strong>Скачать для Windows x64</strong></a>
+  <a href="https://github.com/enkipoumnel/SCPulse/releases/latest/download/scpulse-windows-x86_64.exe"><strong>Скачать для Windows x64</strong></a>
   · <a href="https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-linux-x86_64.tar.gz"><strong>Скачать для Linux x64</strong></a>
   · <a href="https://github.com/enkipoumnel/SCPulse/releases">Все сборки</a>
 </p>
@@ -16,9 +16,9 @@
 
 ## Начало работы
 
-**Windows.** Скачайте и запустите [EXE](https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-windows-x86_64.exe). Установка не требуется. Для обновления сначала выйдите из SCPulse через значок в трее. Крестик по умолчанию скрывает окно, и при повторном запуске откроется уже работающая версия.
+**Windows.** Скачайте и запустите [EXE](https://github.com/enkipoumnel/SCPulse/releases/latest/download/scpulse-windows-x86_64.exe). Установка не требуется. Для обновления сначала выйдите из SCPulse через значок в трее. Крестик по умолчанию скрывает окно, и при повторном запуске откроется уже работающая версия.
 
-**Linux.** Распакуйте [архив](https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-linux-x86_64.tar.gz) и запустите `./scpulse gui`. Для установки в меню приложений из исходников используйте [скрипт установки](#сборка-из-исходников).
+**Linux.** Сборки Linux публикуются в [Rolling](https://github.com/enkipoumnel/SCPulse/releases/tag/latest) и могут отставать от Windows. Распакуйте [архив](https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-linux-x86_64.tar.gz) и запустите `./scpulse gui`. Для установки в меню приложений из исходников используйте [скрипт установки](#сборка-из-исходников).
 
 **Первый трек.** Нажмите `Ctrl+F` и введите название, исполнителя или ссылку SoundCloud. Чтобы загрузить избранное, плейлисты и ленту, откройте «Настройки» и войдите в SoundCloud. Для входа нужен браузер на базе Chromium.
 
