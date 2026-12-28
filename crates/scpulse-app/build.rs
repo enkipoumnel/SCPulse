@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Generates a crisp multi-resolution (64x64 + 32x32) purple-pulse SCPulse `.ico`
+/// Generates a multi-resolution SCPulse `.ico`
 /// and embeds it as the Windows `.exe` icon via `llvm-windres`.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -18,7 +18,7 @@ fn main() {
     let rc_path = out_dir.join("scpulse.rc");
     let obj_path = out_dir.join("scpulse_icon.o");
 
-    let ico_bytes = generate_multi_res_ico(&[64, 32]);
+    let ico_bytes = generate_multi_res_ico(&[256, 128, 64, 48, 40, 32, 24, 20, 16]);
     if fs::write(&ico_path, ico_bytes).is_err() {
         return;
     }
@@ -47,7 +47,7 @@ include!("../scpulse-core/src/icon.rs");
 fn encode_ico_dib(size: usize) -> Vec<u8> {
     let dib_header_size: u32 = 40;
     let xor_size: u32 = (size * size * 4) as u32;
-    let and_row_bytes = (size / 8).div_ceil(4) * 4;
+    let and_row_bytes = size.div_ceil(32) * 4;
     let and_size: u32 = (and_row_bytes * size) as u32;
     let mut out = Vec::with_capacity((dib_header_size + xor_size + and_size) as usize);
 
@@ -71,7 +71,15 @@ fn encode_ico_dib(size: usize) -> Vec<u8> {
         }
     }
 
-    out.resize(out.len() + and_size as usize, 0);
+    let start = out.len();
+    out.resize(start + and_size as usize, 0);
+    for y in 0..size {
+        for x in 0..size {
+            if rgba[((size - 1 - y) * size + x) * 4 + 3] == 0 {
+                out[start + y * and_row_bytes + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
     out
 }
 

@@ -1,3 +1,6 @@
+mod artwork;
+mod core_events;
+mod extras;
 mod theme;
 mod update;
 mod views;
@@ -20,6 +23,21 @@ use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 use tracing::info;
 
+fn mix_backdrop(bytes: &[u8]) -> Option<image::Handle> {
+    let cover = ::image::load_from_memory(bytes)
+        .ok()?
+        .resize_to_fill(112, 112, ::image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    let blurred = ::image::imageops::blur(&cover, 2.7);
+    Some(image::Handle::from_rgba(112, 112, blurred.into_raw()))
+}
+
+fn playable_tracks(tracks: &[Track]) -> impl DoubleEndedIterator<Item = &Track> {
+    tracks
+        .iter()
+        .filter(|track| scpulse_sc::has_supported_stream(track))
+}
+
 const MAX_ARTWORK_CACHE: usize = 600;
 const MAX_WAVEFORM_CACHE: usize = 250;
 
@@ -27,7 +45,6 @@ const MAX_WAVEFORM_CACHE: usize = 250;
 pub enum BannerAction {
     None,
     Relogin,
-    OpenInBrowser,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +56,7 @@ pub enum ActiveTab {
     Playlists,
     PlaylistDetail(usize),
     History,
+    Stats,
     Search,
     Queue,
     Lyrics,
@@ -63,9 +81,31 @@ pub struct HdArtworkBundle {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Overlay,
+    OverlayDrag,
+    OverlayReady,
+    QueueMenu(usize),
+    TrackMenu(Option<Box<Track>>),
+    Similar(Vec<u64>, Option<(u64, String)>, String),
+    BlockArtist(Option<u64>, String),
+    BlockTrack(u64, String),
+    DragStart(Option<u64>, usize, u64),
+    DragOver(Option<u64>, usize),
+    DragLeave(Option<u64>, usize),
+    DragFinish,
+    DragCancel,
+    QueuePage(usize),
+    Period(scpulse_core::Period),
+    Palette(scpulse_core::config::Palette),
+    Dynamic(bool),
+    ColorInput(bool, String),
+    ApplyColors,
+    Karaoke(bool),
+    ConsentDiscord(bool),
+    ToggleDuck,
     WindowOpened(window::Id),
     WindowCloseRequested(window::Id),
-    WindowResized(Size),
+    Resize(window::Id, Size),
     DragWindow,
     MinimizeWindow,
     ToggleMaximizeWindow,
@@ -77,10 +117,11 @@ pub enum Message {
     MainScrolled(scrollable::Viewport),
 
     // Async Media Hydration
+    MixCoverLoaded(String, u64, Option<image::Handle>),
     ArtworkLoaded(u64, Option<image::Handle>),
     HdArtworkLoaded(u64, Option<HdArtworkBundle>),
     ArtistAvatarLoaded(u64, Option<image::Handle>),
-    UserAvatarLoaded(Option<image::Handle>),
+    UserAvatarLoaded(String, Option<image::Handle>),
     WaveformLoaded(u64, Option<Vec<f32>>),
     LyricsLoaded(u64, LyricsState),
 
@@ -98,7 +139,6 @@ pub enum Message {
     EnterGameMode,
     DismissBanner,
     #[allow(dead_code)]
-    SolvePendingCaptcha,
     KeyShortcut(ShortcutAction),
 
     // Home Dashboard Interactions
@@ -220,6 +260,18 @@ pub struct ScPulseUi {
     media_http: MediaHttpClient,
 
     main_window: Option<window::Id>,
+    overlay: Option<window::Id>,
+    menu: Option<Box<Track>>,
+    drag: Option<(Option<u64>, usize, u64, usize)>,
+    queue_page: usize,
+    transition: Option<Instant>,
+    period: scpulse_core::Period,
+    report: Option<Box<scpulse_core::Report>>,
+    prefs: scpulse_core::Preferences,
+    top_artists: std::cell::OnceCell<Vec<views::ArtistSummary>>,
+    filtered: std::cell::OnceCell<Vec<usize>>,
+    accent_input: String,
+    background_input: String,
     pub(crate) window_width: f32,
     pub(crate) anim_phase: f32,
     pub(crate) bg_time: f64,
@@ -237,6 +289,7 @@ pub struct ScPulseUi {
     pub(crate) fullscreen_player: bool,
 
     pub(crate) username: Option<String>,
+    user_avatar_url: Option<String>,
     pub(crate) user_avatar: Option<image::Handle>,
     pub(crate) liked_tracks: Vec<Track>,
     pub(crate) playlists: Vec<Playlist>,
@@ -250,6 +303,8 @@ pub struct ScPulseUi {
     pub(crate) output_devices: Vec<String>,
     pub(crate) cache_size_bytes: u64,
 
+    mix_covers: HashMap<String, (u64, image::Handle)>,
+    pending_mixes: HashSet<String>,
     pub(crate) artwork_cache: HashMap<u64, image::Handle>,
     artwork_requested: HashSet<u64>,
     pub(crate) current_hd_artwork: Option<(u64, HdArtworkBundle)>,
@@ -276,7 +331,6 @@ pub struct ScPulseUi {
     pub(crate) proxy_input: String,
     pub(crate) status_banner: Option<String>,
     pub(crate) banner_action: BannerAction,
-    pub(crate) pending_captcha: Option<(String, u64, bool)>,
     pub(crate) confirm_logout: bool,
     pub(crate) confirm_clear_cache: bool,
     pub(crate) available_update: Option<(String, String)>,
@@ -304,6 +358,18 @@ impl ScPulseUi {
         let media_http = media::build_media_http_client(args.config.proxy_url.as_deref());
 
         let mut app = Self {
+            overlay: None,
+            menu: None,
+            drag: None,
+            queue_page: 0,
+            transition: None,
+            period: Default::default(),
+            report: None,
+            prefs: Default::default(),
+            top_artists: Default::default(),
+            filtered: Default::default(),
+            accent_input: extras::hex(args.config.appearance.accent),
+            background_input: extras::hex(args.config.appearance.background),
             config: args.config,
             cmd_tx: args.cmd_tx,
             event_tx: args.event_tx,
@@ -327,6 +393,7 @@ impl ScPulseUi {
             fullscreen_player: false,
             username: args.username,
             user_avatar: None,
+            user_avatar_url: args.user_avatar_url,
             liked_tracks: args.liked_tracks,
             playlists: args.playlists,
             stream_feed: Vec::new(),
@@ -338,6 +405,8 @@ impl ScPulseUi {
             active_queue: Vec::new(),
             output_devices: args.output_devices,
             cache_size_bytes: args.cache_size_bytes,
+            mix_covers: HashMap::new(),
+            pending_mixes: HashSet::new(),
             artwork_cache: HashMap::new(),
             artwork_requested: HashSet::new(),
             current_hd_artwork: None,
@@ -363,7 +432,6 @@ impl ScPulseUi {
             proxy_input,
             status_banner: None,
             banner_action: BannerAction::None,
-            pending_captcha: None,
             confirm_logout: false,
             confirm_clear_cache: false,
             available_update: None,
@@ -383,17 +451,11 @@ impl ScPulseUi {
             is_smooth_scrolling: false,
         };
 
-        let prefetch = app.prefetch_visible_media();
-        let avatar_task = args
-            .user_avatar_url
-            .map(|url| app.fetch_user_avatar(url))
-            .unwrap_or_else(Task::none);
         let update_client = app.media_http.clone();
-        let update_task = Task::perform(
-            media::fetch_latest_github_release(update_client),
-            |res| Message::UpdateCheckFinished(res, false),
-        );
-        let init_tasks = Task::batch([prefetch, avatar_task, update_task]);
+        let update_task = Task::perform(media::fetch_latest_github_release(update_client), |res| {
+            Message::UpdateCheckFinished(res, false)
+        });
+        let init_tasks = update_task;
 
         if start_minimized {
             (app, init_tasks)
@@ -423,7 +485,7 @@ impl ScPulseUi {
             return;
         }
         let idx = start_index.min(tracks.len().saturating_sub(1));
-        self.active_queue = tracks.clone();
+
         let _ = self.cmd_tx.send(PlayerCommand::PlayQueue {
             tracks,
             start_index: idx,
@@ -431,385 +493,52 @@ impl ScPulseUi {
     }
 
     pub(crate) fn home_featured_tracks(&self) -> Vec<Track> {
-        if !self.stream_feed.is_empty() {
-            self.stream_feed.iter().take(5).cloned().collect()
-        } else if !self.liked_tracks.is_empty() {
-            self.liked_tracks.iter().take(5).cloned().collect()
-        } else if !self.history_tracks.is_empty() {
-            self.history_tracks.iter().take(5).cloned().collect()
-        } else {
-            Vec::new()
-        }
+        self.home_feed_tracks().take(5).cloned().collect()
     }
 
-    pub(crate) fn home_feed_tracks(&self) -> &[Track] {
-        if !self.stream_feed.is_empty() {
+    pub(crate) fn home_feed_tracks(&self) -> impl Iterator<Item = &Track> {
+        let source = if !self.stream_feed.is_empty() {
             &self.stream_feed
         } else if !self.liked_tracks.is_empty() {
             &self.liked_tracks
         } else {
             &self.history_tracks
-        }
+        };
+        playable_tracks(source).filter(|t| self.prefs.allows(t))
     }
 
-    pub(crate) fn home_release_tracks(&self) -> &[Track] {
-        if !self.liked_tracks.is_empty() {
+    pub(crate) fn home_release_tracks(&self) -> impl Iterator<Item = &Track> {
+        let source = if !self.liked_tracks.is_empty() {
             &self.liked_tracks
         } else if !self.stream_feed.is_empty() {
             &self.stream_feed
         } else {
             &self.history_tracks
-        }
-    }
-
-    fn prefetch_tracks(&mut self, tracks: &[Track], max_count: usize) -> Task<Message> {
-        let mut tasks = Vec::new();
-        for track in tracks.iter().take(max_count) {
-            if self.artwork_requested.insert(track.id) {
-                // Prefer SoundCloud's native 100x100 `-large.jpg` (9x fewer pixels than 300x300 -> 9x faster CPU blitting!)
-                if let Some(url) = track.artwork_url.clone().or_else(|| track.artwork_high()) {
-                    let id = track.id;
-                    let client = self.media_http.clone();
-                    tasks.push(Task::perform(
-                        async move {
-                            media::fetch_artwork_bytes(client, id, url)
-                                .await
-                                .map(image::Handle::from_bytes)
-                        },
-                        move |res| Message::ArtworkLoaded(id, res),
-                    ));
-                }
-            }
-            if self.waveform_requested.insert(track.id) {
-                if let Some(url) = track.waveform_url.clone() {
-                    let id = track.id;
-                    let client = self.media_http.clone();
-                    tasks.push(Task::perform(
-                        media::fetch_waveform(client, url, 72),
-                        move |res| Message::WaveformLoaded(id, res),
-                    ));
-                }
-            }
-        }
-        if tasks.is_empty() {
-            Task::none()
-        } else {
-            Task::batch(tasks)
-        }
-    }
-
-    fn prefetch_visible_media(&mut self) -> Task<Message> {
-        let mut visible: Vec<Track> = Vec::with_capacity(40);
-        let mut seen: HashSet<u64> = HashSet::with_capacity(48);
-        let mut push_unique = |t: Track| {
-            if seen.insert(t.id) {
-                visible.push(t);
-            }
         };
-
-        if let Some(cur) = self.snapshot.current_track.clone() {
-            push_unique(cur);
-        }
-        let page_size = views::PAGE_SIZE;
-        match self.active_tab {
-            ActiveTab::Home => {
-                if let Some(first_wave) = self.wave_tracks.first().cloned() {
-                    push_unique(first_wave);
-                }
-                if let Some(first_like) = self.liked_tracks.first().cloned() {
-                    push_unique(first_like);
-                }
-                if let Some(first_stream) = self.stream_feed.first().cloned() {
-                    push_unique(first_stream);
-                }
-                if let Some(first_hist) = self.history_tracks.first().cloned() {
-                    push_unique(first_hist);
-                }
-                if let Some(first_pl_track) = self.playlists.first().and_then(|p| p.tracks.first())
-                {
-                    push_unique(first_pl_track.clone());
-                }
-                for t in self.home_featured_tracks() {
-                    push_unique(t);
-                }
-                for t in self.home_feed_tracks().iter().take(6).cloned() {
-                    push_unique(t);
-                }
-                for t in self.home_release_tracks().iter().take(10).cloned() {
-                    push_unique(t);
-                }
-            }
-            ActiveTab::Likes => {
-                let start = self.list_page * page_size;
-                let filter_trimmed = self.likes_filter.trim();
-                if filter_trimmed.is_empty() {
-                    for t in self.liked_tracks.iter().skip(start).take(page_size).cloned() {
-                        push_unique(t);
-                    }
-                } else {
-                    let q = filter_trimmed.to_ascii_lowercase();
-                    for t in self
-                        .liked_tracks
-                        .iter()
-                        .filter(|t| {
-                            t.title.to_ascii_lowercase().contains(&q)
-                                || t.artist.to_ascii_lowercase().contains(&q)
-                        })
-                        .skip(start)
-                        .take(page_size)
-                        .cloned()
-                    {
-                        push_unique(t);
-                    }
-                }
-            }
-            ActiveTab::Stream => {
-                let start = self.list_page * page_size;
-                for t in self.stream_feed.iter().skip(start).take(page_size).cloned() {
-                    push_unique(t);
-                }
-            }
-            ActiveTab::Search => {
-                let start = self.list_page * page_size;
-                for t in self.search_results.iter().skip(start).take(page_size).cloned() {
-                    push_unique(t);
-                }
-            }
-            ActiveTab::History => {
-                let start = self.list_page * page_size;
-                for t in self.history_tracks.iter().skip(start).take(page_size).cloned() {
-                    push_unique(t);
-                }
-            }
-            ActiveTab::Playlists => {
-                for pl in &self.playlists {
-                    if let Some(first) = pl.tracks.first() {
-                        push_unique(first.clone());
-                    }
-                }
-            }
-            ActiveTab::PlaylistDetail(idx) => {
-                if let Some(pl) = self.playlists.get(idx) {
-                    let start = self.list_page * page_size;
-                    for t in pl.tracks.iter().skip(start).take(page_size).cloned() {
-                        push_unique(t);
-                    }
-                }
-            }
-            ActiveTab::Queue => {
-                for t in self.active_queue.iter().take(page_size).cloned() {
-                    push_unique(t);
-                }
-            }
-            ActiveTab::Artist => {
-                if let Some(profile) = &self.artist_profile {
-                    for t in profile.popular_tracks.iter().take(25).cloned() {
-                        push_unique(t);
-                    }
-                    for t in profile.latest_tracks.iter().take(20).cloned() {
-                        push_unique(t);
-                    }
-                }
-            }
-            ActiveTab::Artists => {
-                let avatar_task = self.prefetch_artist_avatars();
-                let max_count = visible.len().min(64);
-                let tracks_task = self.prefetch_tracks(&visible, max_count);
-                return Task::batch([avatar_task, tracks_task]);
-            }
-            ActiveTab::ForYou => {
-                // Prefetch covers for the 3 special cards (Wave, Forgotten Hits, Daily Mix)
-                if let Some(t) = self.wave_tracks.first().or_else(|| self.liked_tracks.first()) {
-                    push_unique(t.clone());
-                }
-                if let Some(t) = self.liked_tracks.last() {
-                    push_unique(t.clone());
-                }
-                if let Some(t) = self.liked_tracks.get(self.liked_tracks.len() / 3) {
-                    push_unique(t.clone());
-                }
-                // Prefetch sample track covers for the auto-discovered Top Artists row
-                let mut artist_counts: HashMap<String, (usize, Track)> = HashMap::new();
-                for t in self.liked_tracks.iter().chain(self.history_tracks.iter()) {
-                    let key = t.artist.trim().to_lowercase();
-                    if key.is_empty() || key == "unknown artist" {
-                        continue;
-                    }
-                    artist_counts
-                        .entry(key)
-                        .and_modify(|e| e.0 += 1)
-                        .or_insert_with(|| (1, t.clone()));
-                }
-                let mut top: Vec<(String, usize, Track)> = artist_counts
-                    .into_iter()
-                    .map(|(k, (c, t))| (k, c, t))
-                    .collect();
-                top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                for (_, _, t) in top.into_iter().take(6) {
-                    push_unique(t);
-                }
-                let avatar_task = self.prefetch_artist_avatars();
-                let max_count = visible.len().min(64);
-                let tracks_task = self.prefetch_tracks(&visible, max_count);
-                return Task::batch([avatar_task, tracks_task]);
-            }
-            _ => {}
-        }
-        // Also prefetch first 8 upcoming queue items for the right panel
-        if !self.active_queue.is_empty() {
-            let start = self
-                .snapshot
-                .queue_index
-                .min(self.active_queue.len().saturating_sub(1));
-            for t in self.active_queue[start..].iter().take(8).cloned() {
-                push_unique(t);
-            }
-        }
-        let max_count = visible.len().min(64);
-        self.prefetch_tracks(&visible, max_count)
+        playable_tracks(source).filter(|t| self.prefs.allows(t))
     }
 
-    pub(crate) fn hd_artwork_for(&self, track_id: u64) -> Option<&image::Handle> {
-        if let Some((hd_id, ref bundle)) = self.current_hd_artwork {
-            if hd_id == track_id {
-                return Some(&bundle.handle);
-            }
+    fn filtered_likes(&self) -> Option<&[usize]> {
+        let filter = self.likes_filter.trim();
+        if filter.is_empty() {
+            return None;
         }
-        self.artwork_cache.get(&track_id)
-    }
-
-    pub(crate) fn blurred_artwork_for(&self, track_id: u64) -> Option<&image::Handle> {
-        if let Some((hd_id, ref bundle)) = self.current_hd_artwork {
-            if hd_id == track_id {
-                return bundle.blurred.as_ref();
-            }
-        }
-        None
-    }
-
-    pub(crate) fn cover_accent_for(&self, track_id: u64) -> iced::Color {
-        if let Some((hd_id, ref bundle)) = self.current_hd_artwork {
-            if hd_id == track_id {
-                return bundle.accent;
-            }
-        }
-        theme::ACCENT
-    }
-
-    pub(crate) fn fetch_user_avatar(&self, avatar_url: String) -> Task<Message> {
-        let hd_url = avatar_url
-            .replace("-large.", "-t300x300.")
-            .replace("-badge.", "-t300x300.");
-        let client = self.media_http.clone();
-        Task::perform(
-            async move {
-                media::fetch_artwork_bytes(client, 999_999_999_001, hd_url)
-                    .await
-                    .map(image::Handle::from_bytes)
-            },
-            Message::UserAvatarLoaded,
-        )
-    }
-
-    pub(crate) fn artist_avatar_for(&self, artist_id: u64) -> Option<&image::Handle> {
-        self.artist_avatar_cache.get(&artist_id)
-    }
-
-    pub(crate) fn fetch_artist_avatar(&mut self, profile: &ArtistProfile) -> Task<Message> {
-        if self.artist_avatar_cache.contains_key(&profile.id) {
-            return Task::none();
-        }
-        let Some(url) = profile.avatar_hd() else {
-            return Task::none();
-        };
-        let artist_id = profile.id;
-        self.artist_avatar_requested.insert(artist_id);
-        let cache_key = artist_id.wrapping_add(900_000_000_000);
-        let client = self.media_http.clone();
-        Task::perform(
-            async move {
-                media::fetch_hd_artwork_bytes(client, cache_key, url)
-                    .await
-                    .map(image::Handle::from_bytes)
-            },
-            move |res| Message::ArtistAvatarLoaded(artist_id, res),
-        )
-    }
-
-    pub(crate) fn prefetch_artist_avatars(&mut self) -> Task<Message> {
-        let mut tasks = Vec::new();
-        for artist in self.favorite_artists.iter().take(48) {
-            if self.artist_avatar_cache.contains_key(&artist.id) {
-                continue;
-            }
-            if !self.artist_avatar_requested.insert(artist.id) {
-                continue;
-            }
-            if let Some(url) = artist.avatar_medium() {
-                let artist_id = artist.id;
-                let cache_key = artist_id.wrapping_add(900_000_000_000);
-                let client = self.media_http.clone();
-                tasks.push(Task::perform(
-                    async move {
-                        media::fetch_artwork_bytes(client, cache_key, url)
-                            .await
-                            .map(image::Handle::from_bytes)
-                    },
-                    move |res| Message::ArtistAvatarLoaded(artist_id, res),
-                ));
-            }
-        }
-        if tasks.is_empty() {
-            Task::none()
-        } else {
-            Task::batch(tasks)
-        }
-    }
-
-    pub(crate) fn fetch_hd_artwork_for_track(&self, track: &Track) -> Task<Message> {
-        if self
-            .current_hd_artwork
-            .as_ref()
-            .is_some_and(|(id, _)| *id == track.id)
-        {
-            return Task::none();
-        }
-        let Some(url) = track.artwork_url.clone() else {
-            return Task::none();
-        };
-        let id = track.id;
-        let client = self.media_http.clone();
-        Task::perform(
-            async move {
-                media::fetch_hd_artwork_bytes(client, id, url)
-                    .await
-                    .map(build_hd_artwork_bundle)
-            },
-            move |res| Message::HdArtworkLoaded(id, res),
-        )
-    }
-
-    fn fetch_lyrics_for_track(&mut self, track: &Track) -> Task<Message> {
-        if self.lyrics_track_id == Some(track.id) && !matches!(self.lyrics_state, LyricsState::Idle)
-        {
-            return Task::none();
-        }
-        self.lyrics_track_id = Some(track.id);
-        self.lyrics_state = LyricsState::Loading;
-        let id = track.id;
-        let title = track.title.clone();
-        let artist = track.artist.clone();
-        let duration_ms = track.duration_ms;
-        let client = self.media_http.clone();
-        Task::perform(
-            media::fetch_lyrics(client, title, artist, duration_ms),
-            move |state| Message::LyricsLoaded(id, state),
-        )
+        Some(self.filtered.get_or_init(|| {
+            let q = filter.to_lowercase();
+            self.liked_tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    (t.title.to_lowercase().contains(&q) || t.artist.to_lowercase().contains(&q))
+                        .then_some(i)
+                })
+                .collect()
+        }))
     }
 
     fn active_tab_tracks(&self) -> Vec<Track> {
         match self.active_tab {
-            ActiveTab::Home => self.home_feed_tracks().to_vec(),
+            ActiveTab::Home => self.home_feed_tracks().cloned().collect(),
             ActiveTab::Likes => self.liked_tracks.clone(),
             ActiveTab::Stream => self.stream_feed.clone(),
             ActiveTab::Search => self.search_results.clone(),
@@ -824,13 +553,22 @@ impl ScPulseUi {
     }
 
     fn view(&self, _id: window::Id) -> Element<'_, Message> {
+        theme::activate(
+            self.config.appearance,
+            self.current_hd_artwork.as_ref().and_then(|(id, b)| {
+                (self.snapshot.current_track.as_ref()?.id == *id).then_some(b.accent)
+            }),
+        );
+        if self.overlay == Some(_id) {
+            return views::extras::overlay(self);
+        }
         views::build_main_view(self)
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             window::close_requests().map(Message::WindowCloseRequested),
-            window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
+            window::resize_events().map(|(id, size)| Message::Resize(id, size)),
             keyboard::on_key_press(|key, modifiers| match key {
                 keyboard::Key::Named(keyboard::key::Named::Escape) => {
                     Some(Message::KeyShortcut(ShortcutAction::Escape))
@@ -851,10 +589,24 @@ impl ScPulseUi {
                 }
                 _ => None,
             }),
-            core_events_subscription(self.event_tx.clone()),
+            core_events_subscription(
+                self.event_tx.clone(),
+                self.cmd_tx.clone(),
+                self.username.as_ref().map(|_| self.cmd_tx.clone()),
+            ),
             ui_commands_subscription(self.ui_cmd_rx.clone()),
         ];
 
+        if self.drag.is_some() {
+            subs.push(iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::DragFinish),
+                iced::Event::Window(window::Event::Unfocused)
+                | iced::Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Message::DragCancel),
+                _ => None,
+            }));
+        }
         // Adaptive FPS cap:
         // - Native VSync (`window::frames()`) ONLY while actively smooth-scrolling (144Hz buttery scroll!)
         // - 60 FPS (16ms) when Live Lyrics are visible during playback
@@ -869,9 +621,12 @@ impl ScPulseUi {
 
             if self.is_smooth_scrolling {
                 subs.push(window::frames().map(Message::FrameTick));
-            } else if (self.fullscreen_player && self.config.fullscreen_visualizer)
+            } else if self.transition.is_some()
+                || (self.fullscreen_player && self.config.fullscreen_visualizer)
                 || self.config.winter_mode
-                || (self.snapshot.status == PlaybackStatus::Playing && lyrics_visible)
+                || (self.snapshot.status == PlaybackStatus::Playing
+                    && lyrics_visible
+                    && matches!(self.lyrics_state, LyricsState::Synced(_)))
             {
                 subs.push(
                     iced::time::every(std::time::Duration::from_millis(16)).map(Message::FrameTick),
@@ -914,7 +669,7 @@ fn build_hd_artwork_bundle(bytes: iced::advanced::image::Bytes) -> HdArtworkBund
         return HdArtworkBundle {
             handle,
             blurred: None,
-            accent: theme::ACCENT,
+            accent: theme::colors().accent,
         };
     };
 
@@ -975,7 +730,7 @@ fn build_hd_artwork_bundle(bytes: iced::advanced::image::Bytes) -> HdArtworkBund
             (nb + (1.0 - nb) * lift).clamp(0.25, 1.0),
         )
     } else {
-        theme::ACCENT
+        theme::colors().accent
     };
 
     // 2. Smooth 96x96 Gaussian-blurred dark backdrop (36 KB RAM, stretched smoothly by Vulkan)
@@ -999,11 +754,27 @@ fn build_hd_artwork_bundle(bytes: iced::advanced::image::Bytes) -> HdArtworkBund
     }
 }
 
-fn core_events_subscription(tx: broadcast::Sender<CoreEvent>) -> Subscription<Message> {
+fn subscribe_and_sync(
+    tx: &broadcast::Sender<CoreEvent>,
+    startup: Option<mpsc::UnboundedSender<PlayerCommand>>,
+) -> broadcast::Receiver<CoreEvent> {
+    let rx = tx.subscribe();
+    if let Some(cmd) = startup {
+        let _ = cmd.send(PlayerCommand::SyncAccount);
+    }
+    rx
+}
+
+fn core_events_subscription(
+    tx: broadcast::Sender<CoreEvent>,
+    cmd: mpsc::UnboundedSender<PlayerCommand>,
+    startup: Option<mpsc::UnboundedSender<PlayerCommand>>,
+) -> Subscription<Message> {
     Subscription::run_with_id(
         "scpulse-core-events",
         iced::stream::channel(64, move |mut output| async move {
-            let mut rx = tx.subscribe();
+            let mut rx = subscribe_and_sync(&tx, startup);
+            let _ = cmd.send(PlayerCommand::LoadPreferences);
             loop {
                 match rx.recv().await {
                     Ok(ev) => {
@@ -1067,7 +838,14 @@ mod tests {
             permalink_url: format!("https://soundcloud.com/test/{id}"),
             liked: false,
             track_authorization: None,
-            transcodings: Vec::new(),
+            transcodings: vec![scpulse_core::Transcoding {
+                preview_ms: None,
+                url: "https://example.test/stream".into(),
+                protocol: scpulse_core::StreamProtocol::Hls,
+                mime_type: "audio/mpeg".into(),
+                preset: "mp3".into(),
+                quality: "sq".into(),
+            }],
         }
     }
 
@@ -1112,6 +890,119 @@ mod tests {
     }
 
     #[test]
+    fn extra_views_and_commands() {
+        use scpulse_core::{Period, Report};
+        let (mut ui, mut commands, dir) = make_test_ui();
+        let main = window::Id::unique();
+        ui.main_window = Some(main);
+        let t = ui.liked_tracks[0].clone();
+        assert!(!ui.config.discord_duck);
+        let _ = ui.update(Message::TrackMenu(Some(Box::new(t.clone()))));
+        drop(ui.view(main));
+        let _ = ui.update(Message::Similar(vec![1], None, "Похожие".into()));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(PlayerCommand::Similar { .. })
+        ));
+        assert!(ui.menu.is_none());
+        let _ = ui.update(Message::Period(Period::Report(2025)));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(PlayerCommand::Report(Period::Report(2025)))
+        ));
+        let mut report = Report {
+            ms: 70000,
+            plays: 1,
+            unique: 1,
+            days: 1,
+            ..Default::default()
+        };
+        report.months[0] = 70000;
+        let _ = ui.handle_core_event(CoreEvent::Report(Period::Report(2025), Box::new(report)));
+        ui.snapshot.current_track = Some(t.clone());
+        ui.active_queue = vec![t; 120];
+        ui.lyrics_state = LyricsState::Synced(scpulse_core::lyrics::parse_lrc(
+            "[00:00.00]<00:00.00>one <00:01.00>two",
+        ));
+        for tab in [
+            ActiveTab::Stats,
+            ActiveTab::Settings,
+            ActiveTab::ForYou,
+            ActiveTab::Queue,
+            ActiveTab::Lyrics,
+            ActiveTab::Likes,
+        ] {
+            ui.active_tab = tab;
+            drop(ui.view(main));
+        }
+        let _ = ui.update(Message::DragStart(None, 2, 1));
+        let _ = ui.update(Message::DragOver(Some(4), 5));
+        let _ = ui.update(Message::DragFinish);
+        assert!(commands.try_recv().is_err());
+        let _ = ui.update(Message::DragStart(None, 2, 1));
+        let _ = ui.update(Message::DragOver(None, 4));
+        let _ = ui.update(Message::DragFinish);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(PlayerCommand::MoveTrack { from: 2, to: 4, .. })
+        ));
+        let _ = ui.update(Message::Overlay);
+        let overlay = ui.overlay.unwrap();
+        drop(ui.view(overlay));
+        let _ = ui.update(Message::Resize(overlay, Size::new(340., 84.)));
+        assert_eq!(ui.window_width, 1280.);
+        let _ = ui.update(Message::WindowCloseRequested(overlay));
+        assert!(ui.overlay.is_none());
+        assert_eq!(ui.main_window, Some(main));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cover_track_is_requested_first_when_opening_a_mix() {
+        let (mut ui, mut commands, dir) = make_test_ui();
+        let query = "night chill".to_string();
+        ui.main_window = Some(window::Id::unique());
+        ui.pending_mixes.insert(query.clone());
+        let _ = ui.update(Message::MixCoverLoaded(
+            query.clone(),
+            42,
+            Some(image::Handle::from_rgba(1, 1, vec![255; 4])),
+        ));
+        let _ = ui.update(Message::PlayGenreMix {
+            query,
+            title: "Night".into(),
+        });
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(PlayerCommand::PlayGenreMix {
+                first_id: Some(42),
+                ..
+            })
+        ));
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn hidden_player_skips_media_and_logout_resets_library() {
+        let (mut ui, _, dir) = make_test_ui();
+        let track = sample_track(1, "demo", "artist");
+        let _ = ui.handle_core_event(CoreEvent::TrackStarted(Box::new(track.clone())));
+        assert!(ui.artwork_requested.is_empty() && ui.waveform_requested.is_empty());
+        assert!(ui.lyrics_track_id.is_none());
+        assert_eq!(ui.history_tracks[0].id, 1);
+        ui.wave_tracks.push(track);
+        let _ = ui.handle_core_event(CoreEvent::AuthStatusChanged {
+            authenticated: false,
+            username: None,
+        });
+        assert!(
+            ui.wave_tracks.is_empty() && ui.history_tracks.is_empty() && ui.liked_tracks.is_empty()
+        );
+        assert!(ui.snapshot.current_track.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn search_routes_urls_and_queries_correctly() {
         let (mut ui, mut rx, dir) = make_test_ui();
 
@@ -1137,10 +1028,48 @@ mod tests {
     }
 
     #[test]
+    fn tray_startup_sync_and_partial_failure() {
+        let (mut ui, mut commands, dir) = make_test_ui();
+        let mut events = subscribe_and_sync(&ui.event_tx, Some(ui.cmd_tx.clone()));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(PlayerCommand::SyncAccount)
+        ));
+        assert!(commands.try_recv().is_err());
+        ui.event_tx.send(CoreEvent::SyncStarted).unwrap();
+        let _ = ui.handle_core_event(events.try_recv().unwrap());
+        assert!(ui.is_syncing);
+        let _ = ui.handle_core_event(CoreEvent::SyncFinished { ok: false });
+        assert!(!ui.is_syncing);
+        assert!(ui.status_banner.unwrap().contains("Не все"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn home_filters_unsupported_likes_without_changing_library_or_queue_indices() {
+        let (mut ui, mut rx, dir) = make_test_ui();
+        ui.liked_tracks[0].transcodings.clear();
+        assert_eq!(ui.home_featured_tracks()[0].id, 2);
+        let _ = ui.update(Message::PlayFeedTrack(0));
+        let PlayerCommand::PlayQueue {
+            tracks,
+            start_index,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[start_index].id, 2);
+        assert_eq!(ui.liked_tracks.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn queue_and_playback_controls_update_state() {
         let (mut ui, mut rx, dir) = make_test_ui();
 
         let _ = ui.update(Message::PlayFeedTrack(1));
+        let _ = ui.handle_core_event(CoreEvent::QueueUpdated(ui.liked_tracks.clone()));
         assert_eq!(ui.active_queue.len(), 2);
         assert!(matches!(
             rx.try_recv().unwrap(),

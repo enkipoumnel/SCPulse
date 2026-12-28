@@ -12,16 +12,16 @@ use iced::{Alignment, Element, Length};
 pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
     let top_bar = build_top_bar(app);
 
-    let mut content = column![top_bar]
+    let mut content = column![]
         .spacing(14)
         .width(Length::Fill)
         .height(Length::Fill);
 
     if let Some(banner) = &app.status_banner {
         let top_banner_row = row![
-            text(banner)
+            super::metadata_text(banner)
                 .size(12)
-                .color(theme::ACCENT_SOFT)
+                .color(theme::colors().accent_soft)
                 .width(Length::Fill),
             button(widgets::icon(IconKind::Close, 12.0, theme::TEXT_SECONDARY))
                 .on_press(Message::DismissBanner)
@@ -35,39 +35,14 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
         let mut has_actions = false;
 
-        match app.banner_action {
-            crate::BannerAction::Relogin => {
-                has_actions = true;
-                actions_row = actions_row.push(
-                    button(
-                        text("Войти снова")
-                            .size(12)
-                            .wrapping(text::Wrapping::None),
-                    )
+        if app.banner_action == crate::BannerAction::Relogin {
+            has_actions = true;
+            actions_row = actions_row.push(
+                button(text("Войти снова").size(12).wrapping(text::Wrapping::None))
                     .on_press(Message::LoginWithWebView)
                     .padding([5, 12])
                     .style(theme::hero_cta_button),
-                );
-            }
-            crate::BannerAction::OpenInBrowser if app.snapshot.current_track.is_some() => {
-                has_actions = true;
-                actions_row = actions_row.push(
-                    button(
-                        row![
-                            widgets::icon(IconKind::ExternalLink, 12.0, theme::TEXT_ON_ACCENT),
-                            text("Открыть на SoundCloud")
-                                .size(12)
-                                .wrapping(text::Wrapping::None),
-                        ]
-                        .spacing(5)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(Message::OpenCurrentInBrowser)
-                    .padding([5, 12])
-                    .style(theme::hero_cta_button),
-                );
-            }
-            _ => {}
+            );
         }
 
         let banner_body: Element<'_, Message> = if has_actions {
@@ -88,16 +63,11 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
     }
 
     let body: Element<'_, Message> = match app.active_tab {
+        ActiveTab::Stats => super::extras::stats(app),
         ActiveTab::Home => build_home_view(app),
         ActiveTab::ForYou => build_for_you_hub_view(app),
-        ActiveTab::Likes => build_track_list_view(
-            app,
-            "Избранное",
-            &app.liked_tracks,
-            true,
-            app.likes_filter.as_str(),
-        ),
-        ActiveTab::Stream => build_track_list_view(app, "Лента", &app.stream_feed, false, ""),
+        ActiveTab::Likes => build_track_list_view(app, "Избранное", &app.liked_tracks, true),
+        ActiveTab::Stream => build_track_list_view(app, "Лента", &app.stream_feed, false),
         ActiveTab::Search => build_track_list_view(
             app,
             &if app.last_search_query.is_empty() {
@@ -109,15 +79,14 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
             },
             &app.search_results,
             false,
-            "",
         ),
         ActiveTab::History => {
-            build_track_list_view(app, "История прослушиваний", &app.history_tracks, false, "")
+            build_track_list_view(app, "История прослушиваний", &app.history_tracks, false)
         }
         ActiveTab::Playlists => build_playlists_view(app),
         ActiveTab::PlaylistDetail(idx) => {
             if let Some(pl) = app.playlists.get(idx) {
-                build_track_list_view(app, &pl.title, &pl.tracks, false, "")
+                build_track_list_view(app, &pl.title, &pl.tracks, false)
             } else {
                 text("Плейлист не найден")
                     .size(15)
@@ -179,13 +148,38 @@ pub(super) fn build_center_area(app: &ScPulseUi) -> Element<'_, Message> {
         ActiveTab::Settings => build_settings_view(app),
     };
 
-    content = content.push(body);
+    let offset = app.transition.map_or(0., |start| {
+        12. * (1. - (start.elapsed().as_secs_f32() / 0.2).min(1.)).powi(3)
+    });
+    content = content.push(
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: offset,
+                ..Default::default()
+            }),
+    );
 
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([14, 18])
-        .into()
+    column![
+        container(top_bar)
+            .padding([9, 18])
+            .height(50)
+            .align_y(Alignment::Center),
+        super::divider(),
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: 18.,
+                right: 6.,
+                left: 18.,
+                bottom: 0.
+            })
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 pub(super) fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
@@ -218,6 +212,7 @@ pub(super) fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
 
     let search_box = container(search_inner)
         .width(Length::FillPortion(4))
+        .max_width(414)
         .style(theme::search_shell);
 
     let queue_active = if app.window_width < 1120.0 {
@@ -231,7 +226,7 @@ pub(super) fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
             IconKind::Queue,
             14.0,
             if queue_active {
-                theme::ACCENT_BRIGHT
+                theme::colors().accent_bright
             } else {
                 theme::TEXT_MUTED
             },
@@ -283,13 +278,17 @@ pub(super) fn build_top_bar(app: &ScPulseUi) -> Element<'_, Message> {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "U".to_string());
-            container(text(initial).size(13).color(theme::TEXT_ON_ACCENT))
-                .width(Length::Fixed(32.0))
-                .height(Length::Fixed(32.0))
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
-                .style(theme::track_cover_box(999, 16.0))
-                .into()
+            container(
+                super::metadata_text(initial)
+                    .size(13)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(theme::track_cover_box(999, 16.0))
+            .into()
         };
         tip(
             button(avatar_el)

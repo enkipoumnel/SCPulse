@@ -1,6 +1,8 @@
 pub mod autostart;
 pub mod discord;
 #[cfg(windows)]
+pub mod duck;
+#[cfg(windows)]
 pub mod hotkeys;
 #[cfg(windows)]
 pub mod osd;
@@ -119,9 +121,7 @@ mod platform {
         mut event_rx: broadcast::Receiver<CoreEvent>,
         ui_tx: Option<mpsc::UnboundedSender<UiWindowCommand>>,
     ) -> OsIntegrationGuard {
-        if config.discord_rpc_enabled {
-            discord::spawn_discord_rpc(event_rx.resubscribe());
-        }
+        discord::spawn_discord_rpc(event_rx.resubscribe(), config.discord_rpc_enabled);
 
         let pending_events: Arc<Mutex<VecDeque<CoreEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
         let pending_for_thread = pending_events.clone();
@@ -228,6 +228,7 @@ mod platform {
                             if !matches!(
                                 ev,
                                 CoreEvent::StateChanged(_)
+                                    | CoreEvent::ConfigUpdated(_)
                                     | CoreEvent::TrackStarted(_)
                                     | CoreEvent::ShowOsdToast { .. }
                             ) {
@@ -365,6 +366,23 @@ mod platform {
     /// Must run on the Win32 host-window thread; `state` must outlive the call.
     unsafe fn handle_core_event_on_win32(state: &mut Win32HostState, ev: CoreEvent) {
         match ev {
+            CoreEvent::ConfigUpdated(config) => {
+                if !config.osd_enabled {
+                    if let Some(win) = state.osd.take() {
+                        // SAFETY: this is the owner thread for the live OSD window.
+                        unsafe {
+                            win.destroy();
+                        }
+                    }
+                } else if let Some(win) = state.osd.as_mut() {
+                    win.set_corner(config.osd_corner);
+                } else {
+                    // SAFETY: creation and destruction both run on the Win32 host thread.
+                    state.osd = unsafe {
+                        osd::OsdToastWindow::create(config.osd_corner, config.osd_duration_ms)
+                    };
+                }
+            }
             CoreEvent::TrackStarted(track) => {
                 let label = format!("▶ {} — {}", track.artist, track.title);
                 state.now_playing_label = label.clone();
@@ -418,10 +436,8 @@ mod platform {
         mut event_rx: broadcast::Receiver<CoreEvent>,
         _ui_tx: Option<mpsc::UnboundedSender<UiWindowCommand>>,
     ) -> OsIntegrationGuard {
-        if config.discord_rpc_enabled {
-            discord::spawn_discord_rpc(event_rx.resubscribe());
-        }
-        if config.osd_enabled {
+        discord::spawn_discord_rpc(event_rx.resubscribe(), config.discord_rpc_enabled);
+        {
             let timeout_ms = config.osd_duration_ms.clamp(1000, 10_000).to_string();
             tokio::spawn(async move {
                 loop {
@@ -432,11 +448,7 @@ mod platform {
                             liked,
                             ..
                         }) => {
-                            let summary = if liked {
-                                format!("♥ {title}")
-                            } else {
-                                title
-                            };
+                            let summary = if liked { format!("♥ {title}") } else { title };
                             let _ = tokio::process::Command::new("notify-send")
                                 .args([
                                     "-a",

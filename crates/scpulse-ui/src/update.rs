@@ -19,9 +19,19 @@ fn trim_process_working_set() {}
 impl ScPulseUi {
     fn release_memory_for_game_mode(&mut self) {
         // Artwork bytes remain safely cached on SSD (`artwork_cache` dir) and reload in <20ms on reopen.
+        self.drag = None;
+        self.menu = None;
+        self.transition = None;
+        self.lyrics_track_id = None;
+        self.lyrics_state = LyricsState::Idle;
+        self.user_avatar = None;
+        self.mix_covers.clear();
+        self.pending_mixes.clear();
         self.artwork_cache.clear();
         self.artwork_requested.clear();
-        self.current_hd_artwork = None;
+        if self.overlay.is_none() {
+            self.current_hd_artwork = None;
+        }
         self.artist_avatar_cache.clear();
         self.artist_avatar_requested.clear();
         self.waveform_cache.clear();
@@ -32,17 +42,52 @@ impl ScPulseUi {
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
+        let before = (self.active_tab, self.fullscreen_player);
+        let task = self.dispatch(message);
+        if before != (self.active_tab, self.fullscreen_player) {
+            self.transition = Some(Instant::now());
+            self.drag = None;
+            self.menu = None;
+            if self.active_tab == ActiveTab::Stats {
+                let _ = self.cmd_tx.send(PlayerCommand::Report(self.period));
+            }
+        }
+        task
+    }
+
+    fn dispatch(&mut self, message: Message) -> Task<Message> {
+        if self.main_window.is_none()
+            && !(self.overlay.is_some() && matches!(message, Message::HdArtworkLoaded(..)))
+            && matches!(
+                message,
+                Message::MixCoverLoaded(..)
+                    | Message::ArtworkLoaded(..)
+                    | Message::HdArtworkLoaded(..)
+                    | Message::WaveformLoaded(..)
+                    | Message::UserAvatarLoaded(..)
+                    | Message::ArtistAvatarLoaded(..)
+                    | Message::LyricsLoaded(..)
+            )
+        {
+            return Task::none();
+        }
         match message {
             Message::WindowOpened(id) => {
                 self.main_window = Some(id);
                 let mut tasks = vec![self.prefetch_visible_media()];
+                if let Some(url) = self.user_avatar_url.clone() {
+                    tasks.push(self.fetch_user_avatar(url));
+                }
                 if let Some(cur) = self.snapshot.current_track.clone() {
+                    tasks.push(self.fetch_lyrics_for_track(&cur));
                     tasks.push(self.fetch_hd_artwork_for_track(&cur));
                 }
                 Task::batch(tasks)
             }
-            Message::WindowResized(size) => {
-                self.window_width = size.width;
+            Message::Resize(id, size) => {
+                if Some(id) == self.main_window {
+                    self.window_width = size.width;
+                }
                 Task::none()
             }
             Message::DragWindow => {
@@ -72,6 +117,9 @@ impl ScPulseUi {
                 } else {
                     Task::none()
                 }
+            }
+            Message::WindowCloseRequested(id) if self.overlay == Some(id) => {
+                self.extra(Message::Overlay)
             }
             Message::WindowCloseRequested(id) => {
                 #[cfg(windows)]
@@ -130,6 +178,12 @@ impl ScPulseUi {
                 iced::exit()
             }
             Message::FrameTick(now) => {
+                if self
+                    .transition
+                    .is_some_and(|t| now.saturating_duration_since(t).as_millis() >= 200)
+                {
+                    self.transition = None;
+                }
                 let dt = self
                     .last_frame
                     .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
@@ -194,9 +248,9 @@ impl ScPulseUi {
                         if !lines.is_empty() {
                             let pos_ms = self.seek_preview_ms.unwrap_or(self.display_position_ms);
                             let target_idx = lines
-                                .iter()
-                                .rposition(|l| l.time_ms <= pos_ms + 280)
-                                .unwrap_or(0) as f32;
+                                .partition_point(|l| l.time_ms <= pos_ms.saturating_add(280))
+                                .saturating_sub(1)
+                                as f32;
                             let focus_alpha = 1.0 - (-8.5 * dt).exp();
                             self.lyrics_focus_idx +=
                                 (target_idx - self.lyrics_focus_idx) * focus_alpha;
@@ -262,6 +316,14 @@ impl ScPulseUi {
                 }
                 Task::none()
             }
+            Message::MixCoverLoaded(query, id, handle) => {
+                if self.pending_mixes.remove(&query) {
+                    if let Some(handle) = handle {
+                        self.mix_covers.insert(query, (id, handle));
+                    }
+                }
+                Task::none()
+            }
             Message::ArtworkLoaded(id, maybe_handle) => {
                 if let Some(handle) = maybe_handle {
                     if self.artwork_cache.len() >= MAX_ARTWORK_CACHE {
@@ -298,7 +360,10 @@ impl ScPulseUi {
                 }
                 Task::none()
             }
-            Message::UserAvatarLoaded(maybe_handle) => {
+            Message::UserAvatarLoaded(url, maybe_handle) => {
+                if self.user_avatar_url.as_ref() != Some(&url) {
+                    return Task::none();
+                }
                 if let Some(handle) = maybe_handle {
                     self.user_avatar = Some(handle);
                 }
@@ -398,11 +463,13 @@ impl ScPulseUi {
                 Task::none()
             }
             Message::LikesFilterChanged(f) => {
+                self.filtered.take();
                 self.likes_filter = f;
                 self.list_page = 0;
                 self.prefetch_visible_media()
             }
             Message::ClearLikesFilter => {
+                self.filtered.take();
                 self.likes_filter.clear();
                 self.list_page = 0;
                 self.prefetch_visible_media()
@@ -445,14 +512,17 @@ impl ScPulseUi {
             }
             Message::KeyShortcut(action) => match action {
                 ShortcutAction::Escape => {
-                    if self.fullscreen_player {
+                    if self.drag.is_some() {
+                        self.drag = None
+                    } else if self.menu.is_some() {
+                        self.menu = None
+                    } else if self.fullscreen_player {
                         self.fullscreen_player = false;
                     } else if self.confirm_logout || self.confirm_clear_cache {
                         self.confirm_logout = false;
                         self.confirm_clear_cache = false;
                     } else if self.status_banner.is_some() {
                         self.status_banner = None;
-                        self.pending_captcha = None;
                     }
                     Task::none()
                 }
@@ -488,18 +558,6 @@ impl ScPulseUi {
             Message::DismissBanner => {
                 self.status_banner = None;
                 self.banner_action = BannerAction::None;
-                self.pending_captcha = None;
-                Task::none()
-            }
-            Message::SolvePendingCaptcha => {
-                if let Some((url, track_id, target_liked)) = self.pending_captcha.take() {
-                    self.status_banner =
-                        Some("Открываем окно браузера для прохождения CAPTCHA...".into());
-                    let _ = self.cmd_tx.send(PlayerCommand::SolveCaptcha {
-                        url,
-                        retry_like: Some((track_id, target_liked)),
-                    });
-                }
                 Task::none()
             }
             Message::SelectHero(idx) => {
@@ -515,7 +573,7 @@ impl ScPulseUi {
                 let featured = self.home_featured_tracks();
                 if !featured.is_empty() {
                     let idx = self.hero_index.min(featured.len().saturating_sub(1));
-                    let source = self.home_feed_tracks().to_vec();
+                    let source = self.home_feed_tracks().cloned().collect::<Vec<_>>();
                     if !source.is_empty() {
                         self.start_queue(source, idx);
                     } else {
@@ -528,62 +586,49 @@ impl ScPulseUi {
                 self.prefetch_visible_media()
             }
             Message::PlayMixCard(idx) => {
-                match idx {
-                    0 => {
-                        if !self.liked_tracks.is_empty() {
-                            let tracks = self.liked_tracks.clone();
-                            let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(true));
-                            self.start_queue(tracks, 0);
-                        } else {
-                            self.active_tab = ActiveTab::Likes;
-                        }
+                let (source, tab) = match idx {
+                    0 => (self.liked_tracks.as_slice(), ActiveTab::Likes),
+                    1 => (self.stream_feed.as_slice(), ActiveTab::Stream),
+                    2 => (self.history_tracks.as_slice(), ActiveTab::History),
+                    _ => (
+                        self.playlists
+                            .first()
+                            .map_or(&[][..], |p| p.tracks.as_slice()),
+                        ActiveTab::Playlists,
+                    ),
+                };
+                let tracks: Vec<_> = crate::playable_tracks(source)
+                    .filter(|t| self.prefs.allows(t))
+                    .cloned()
+                    .collect();
+                if source.is_empty() {
+                    self.active_tab = tab;
+                    if tab == ActiveTab::Stream {
+                        let _ = self.cmd_tx.send(PlayerCommand::SyncAccount);
                     }
-                    1 => {
-                        if !self.stream_feed.is_empty() {
-                            let tracks = self.stream_feed.clone();
-                            self.start_queue(tracks, 0);
-                        } else {
-                            self.active_tab = ActiveTab::Stream;
-                            let _ = self.cmd_tx.send(PlayerCommand::SyncAccount);
-                        }
+                } else if tracks.is_empty() {
+                    self.status_banner = Some("В этом миксе нет доступных треков.".into());
+                } else {
+                    if idx == 0 {
+                        let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(true));
                     }
-                    2 => {
-                        if !self.history_tracks.is_empty() {
-                            let tracks = self.history_tracks.clone();
-                            self.start_queue(tracks, 0);
-                        } else {
-                            self.active_tab = ActiveTab::History;
-                        }
-                    }
-                    _ => {
-                        if let Some(first_pl) = self.playlists.first() {
-                            if !first_pl.tracks.is_empty() {
-                                let tracks = first_pl.tracks.clone();
-                                self.start_queue(tracks, 0);
-                            } else {
-                                self.active_tab = ActiveTab::Playlists;
-                            }
-                        } else {
-                            self.active_tab = ActiveTab::Playlists;
-                        }
-                    }
+                    self.start_queue(tracks, 0);
                 }
                 self.prefetch_visible_media()
             }
             Message::PlayFeedTrack(idx) => {
-                let tracks = self.home_feed_tracks().to_vec();
+                let tracks = self.home_feed_tracks().cloned().collect::<Vec<_>>();
                 self.start_queue(tracks, idx);
                 self.prefetch_visible_media()
             }
             Message::PlayReleaseTrack(idx) => {
-                let tracks = self.home_release_tracks().to_vec();
+                let tracks = self.home_release_tracks().cloned().collect();
                 self.start_queue(tracks, idx);
                 self.prefetch_visible_media()
             }
             Message::PlayQueueAt(idx) => {
                 if !self.active_queue.is_empty() && idx < self.active_queue.len() {
-                    let tracks = self.active_queue.clone();
-                    self.start_queue(tracks, idx);
+                    let _ = self.cmd_tx.send(PlayerCommand::JumpTo(idx));
                 }
                 Task::none()
             }
@@ -704,23 +749,32 @@ impl ScPulseUi {
                 self.active_tab = ActiveTab::Search;
                 self.list_page = 0;
                 self.status_banner = Some(format!("Собираем подборку «{title}»…"));
-                let _ = self.cmd_tx.send(PlayerCommand::PlayGenreMix { title, query });
+                let _ = self.cmd_tx.send(PlayerCommand::PlayGenreMix {
+                    first_id: self.mix_covers.get(&query).map(|p| p.0),
+                    title,
+                    query,
+                });
                 Task::none()
             }
             Message::PlayForgottenLikes => {
                 if self.liked_tracks.is_empty() {
-                    self.status_banner = Some(
-                        "Добавьте треки в Избранное, чтобы слушать «Забытые хиты».".into(),
-                    );
+                    self.status_banner =
+                        Some("Добавьте треки в Избранное, чтобы слушать «Забытые хиты».".into());
                     return Task::none();
                 }
-                let half = self.liked_tracks.len() / 2;
-                let tracks: Vec<Track> = self.liked_tracks[half..].iter().rev().cloned().collect();
-                let tracks = if tracks.is_empty() {
-                    self.liked_tracks.clone()
-                } else {
-                    tracks
-                };
+                let available: Vec<_> = crate::playable_tracks(&self.liked_tracks)
+                    .filter(|t| self.prefs.allows(t))
+                    .collect();
+                if available.is_empty() {
+                    self.status_banner = Some("В этом миксе нет доступных треков.".into());
+                    return Task::none();
+                }
+                let tracks = available[available.len() / 2..]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .cloned()
+                    .collect();
                 let _ = self.cmd_tx.send(PlayerCommand::SetShuffle(true));
                 self.start_queue(tracks, 0);
                 self.status_banner = Some("Запущены «Забытые хиты» из вашего Избранного.".into());
@@ -823,8 +877,7 @@ impl ScPulseUi {
             }
             Message::LoginWithWebView => {
                 self.status_banner = Some(
-                    "Открываем окно входа в браузере (автоматически закроется после авторизации)..."
-                        .into(),
+                    "Проверяем сохранённую сессию. Окно откроется, только если нужен вход…".into(),
                 );
                 let _ = self.cmd_tx.send(PlayerCommand::LoginWithWebView);
                 Task::none()
@@ -883,9 +936,7 @@ impl ScPulseUi {
                     .cmd_tx
                     .send(PlayerCommand::UpdateConfig(Box::new(self.config.clone())));
                 self.media_http = media::build_media_http_client(self.config.proxy_url.as_deref());
-                self.status_banner = Some(
-                    "Прокси сохранён (перезапустите SCPulse для применения к HTTP-пулу).".into(),
-                );
+                self.status_banner = Some("Настройки прокси применяются к новым запросам.".into());
                 Task::none()
             }
             Message::ToggleAutoplay(v) => {
@@ -955,14 +1006,16 @@ impl ScPulseUi {
                         self.available_update = None;
                         if manual {
                             self.update_check_status = Some(format!(
-                                "У вас установлена последняя версия (v{current_ver}, релиз {tag})."
+                                "Установлена версия v{current_ver}. Последний релиз — {tag}."
                             ));
                         }
                     }
                     None => {
                         if manual {
-                            self.update_check_status =
-                                Some("Не удалось проверить обновления (нет сети или лимит GitHub).".into());
+                            self.update_check_status = Some(
+                                "Не удалось проверить обновления (нет сети или лимит GitHub)."
+                                    .into(),
+                            );
                         }
                     }
                 }
@@ -982,8 +1035,7 @@ impl ScPulseUi {
                 }
                 self.confirm_clear_cache = false;
                 let _ = self.cmd_tx.send(PlayerCommand::ClearAudioCache);
-                self.cache_size_bytes = 0;
-                self.status_banner = Some("Офлайн-кэш аудио очищен.".into());
+
                 Task::none()
             }
             Message::SelectOutputDevice(dev) => {
@@ -991,10 +1043,6 @@ impl ScPulseUi {
                 let _ = self
                     .cmd_tx
                     .send(PlayerCommand::SetOutputDevice(dev.clone()));
-                self.status_banner = Some(format!(
-                    "Устройство вывода переключено: {}",
-                    dev.as_deref().unwrap_or("Системное по умолчанию")
-                ));
                 Task::none()
             }
             Message::ToggleAutostart(v) => {
@@ -1038,197 +1086,7 @@ impl ScPulseUi {
                     .send(PlayerCommand::SetEqualizer(self.config.equalizer.clone()));
                 Task::none()
             }
-        }
-    }
-
-    pub(crate) fn handle_core_event(&mut self, ev: CoreEvent) -> Task<Message> {
-        match ev {
-            CoreEvent::StateChanged(snap) => {
-                let snap = *snap;
-                self.last_synced_pos_ms = snap.position_ms;
-                self.display_position_ms = snap.position_ms;
-                self.pos_frac_ms = 0.0;
-                self.snapshot = snap;
-                Task::none()
-            }
-            CoreEvent::PositionSync(real_ms) => {
-                self.last_synced_pos_ms = real_ms;
-                if self.seek_preview_ms.is_none() {
-                    let drift = (real_ms as i64 - self.display_position_ms as i64).abs();
-                    if drift > 350 || self.display_position_ms > real_ms.saturating_add(250) {
-                        self.display_position_ms = real_ms;
-                        self.pos_frac_ms = 0.0;
-                    }
-                }
-                Task::none()
-            }
-            CoreEvent::TrackStarted(track) => {
-                self.last_synced_pos_ms = 0;
-                self.display_position_ms = 0;
-                self.pos_frac_ms = 0.0;
-                self.lyrics_focus_idx = 0.0;
-                self.lyrics_scroll_y = 0.0;
-                if self.pending_captcha.is_none() {
-                    self.status_banner = None;
-                }
-                // Update in-memory history immediately without blocking on redb disk I/O
-                self.history_tracks.retain(|t| t.id != track.id);
-                self.history_tracks.insert(0, (*track).clone());
-                self.history_tracks
-                    .truncate(scpulse_core::MAX_HISTORY_ENTRIES);
-
-                let track_clone = (*track).clone();
-                self.snapshot.current_track = Some(*track);
-                self.snapshot.status = PlaybackStatus::Playing;
-
-                let media_task = self.prefetch_tracks(std::slice::from_ref(&track_clone), 1);
-                let hd_task = self.fetch_hd_artwork_for_track(&track_clone);
-                let lyrics_task = self.fetch_lyrics_for_track(&track_clone);
-                Task::batch([media_task, hd_task, lyrics_task])
-            }
-            CoreEvent::AccountSynced(profile) => {
-                self.username = Some(profile.username);
-                self.is_syncing = false;
-                self.status_banner = Some("Аккаунт SoundCloud синхронизирован!".into());
-                if let Some(url) = profile.avatar_url {
-                    self.fetch_user_avatar(url)
-                } else {
-                    Task::none()
-                }
-            }
-            CoreEvent::LikesUpdated(likes) => {
-                self.liked_tracks = likes;
-                self.is_syncing = false;
-                self.prefetch_visible_media()
-            }
-            CoreEvent::PlaylistsUpdated(pls) => {
-                self.playlists = pls;
-                self.is_syncing = false;
-                self.prefetch_visible_media()
-            }
-            CoreEvent::StreamFeedUpdated(feed) => {
-                self.stream_feed = feed;
-                self.is_syncing = false;
-                self.prefetch_visible_media()
-            }
-            CoreEvent::SearchResults { query, tracks } => {
-                self.last_search_query = query;
-                self.search_results = tracks;
-                self.is_searching = false;
-                self.status_banner = None;
-                self.prefetch_visible_media()
-            }
-            CoreEvent::ArtistLoaded(profile) => {
-                let profile = *profile;
-                self.artist_loading = false;
-                self.artist_loading_name = None;
-                let avatar_task = self.fetch_artist_avatar(&profile);
-                self.artist_profile = Some(profile);
-                let media_task = self.prefetch_visible_media();
-                Task::batch([avatar_task, media_task])
-            }
-            CoreEvent::FavoriteArtistsUpdated(artists) => {
-                self.favorite_artists = artists;
-                if self.active_tab == ActiveTab::Artists {
-                    self.prefetch_artist_avatars()
-                } else {
-                    Task::none()
-                }
-            }
-            CoreEvent::WaveUpdated { tracks, .. } => {
-                self.wave_loading = false;
-                self.wave_tracks = tracks;
-                self.prefetch_visible_media()
-            }
-            CoreEvent::LikeToggled {
-                track_id, liked, ..
-            } => {
-                for list in [
-                    &mut self.stream_feed,
-                    &mut self.search_results,
-                    &mut self.history_tracks,
-                    &mut self.active_queue,
-                ] {
-                    for t in list.iter_mut() {
-                        if t.id == track_id {
-                            t.liked = liked;
-                        }
-                    }
-                }
-                if let Some(profile) = &mut self.artist_profile {
-                    for t in profile
-                        .popular_tracks
-                        .iter_mut()
-                        .chain(profile.latest_tracks.iter_mut())
-                    {
-                        if t.id == track_id {
-                            t.liked = liked;
-                        }
-                    }
-                }
-                if let Some(cur) = &mut self.snapshot.current_track {
-                    if cur.id == track_id {
-                        cur.liked = liked;
-                    }
-                }
-                Task::none()
-            }
-            CoreEvent::AuthStatusChanged {
-                authenticated,
-                username,
-            } => {
-                self.username = if authenticated { username } else { None };
-                Task::none()
-            }
-            CoreEvent::CaptchaRequired { .. } => {
-                self.pending_captcha = None;
-                self.banner_action = BannerAction::OpenInBrowser;
-                self.status_banner = Some(
-                    "Лайк сохранён локально. Для синхронизации с аккаунтом можно открыть трек на SoundCloud:"
-                        .into(),
-                );
-                Task::none()
-            }
-            CoreEvent::QueueUpdated(tracks) => {
-                self.active_queue = tracks;
-                self.prefetch_visible_media()
-            }
-            CoreEvent::AudioCacheSizeUpdated(bytes) => {
-                self.cache_size_bytes = bytes;
-                Task::none()
-            }
-            CoreEvent::ConfigUpdated(cfg) => {
-                self.config = *cfg;
-                Task::none()
-            }
-            CoreEvent::SyncFinished { .. } => {
-                self.is_syncing = false;
-                Task::none()
-            }
-            CoreEvent::AuthExpired => {
-                self.is_syncing = false;
-                self.banner_action = BannerAction::Relogin;
-                self.status_banner = Some(
-                    "Сессия SoundCloud истекла — нажмите «Войти снова» для повторной авторизации."
-                        .into(),
-                );
-                Task::none()
-            }
-            CoreEvent::Notice(msg) => {
-                self.banner_action = BannerAction::None;
-                self.status_banner = Some(msg);
-                Task::none()
-            }
-            CoreEvent::Error(err) => {
-                self.is_searching = false;
-                self.is_syncing = false;
-                self.artist_loading = false;
-                self.wave_loading = false;
-                self.banner_action = BannerAction::None;
-                self.status_banner = Some(err);
-                Task::none()
-            }
-            _ => Task::none(),
+            other => self.extra(other),
         }
     }
 }

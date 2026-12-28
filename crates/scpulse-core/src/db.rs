@@ -10,6 +10,8 @@ const CONFIG_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("config"
 const PROFILE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("user_profile");
 const LIKES_TABLE: TableDefinition<u32, &[u8]> = TableDefinition::new("liked_tracks");
 const PLAYLISTS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("playlists");
+const STATS: TableDefinition<(u64, i32, u64), &[u8]> = TableDefinition::new("listening_by_day");
+const PREFS: TableDefinition<u64, &[u8]> = TableDefinition::new("discovery_preferences");
 const HISTORY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("play_history");
 const FAVORITE_ARTISTS_TABLE: TableDefinition<u32, &[u8]> =
     TableDefinition::new("favorite_artists");
@@ -41,6 +43,8 @@ impl LocalDb {
         let write_txn = db.begin_write()?;
         {
             let _ = write_txn.open_table(CONFIG_TABLE)?;
+            let _ = write_txn.open_table(STATS)?;
+            let _ = write_txn.open_table(PREFS)?;
             let _ = write_txn.open_table(PROFILE_TABLE)?;
             let _ = write_txn.open_table(LIKES_TABLE)?;
             let _ = write_txn.open_table(PLAYLISTS_TABLE)?;
@@ -60,6 +64,63 @@ impl LocalDb {
         &self.data_dir
     }
 
+    pub fn preferences(&self, user: u64) -> crate::Preferences {
+        let read = || -> Result<_> {
+            let tx = self.db.begin_read()?;
+            let table = tx.open_table(PREFS)?;
+            let value = table.get(user)?;
+            Ok(match value {
+                Some(v) => serde_json::from_slice(v.value())?,
+                None => crate::Preferences::default(),
+            })
+        };
+        read().unwrap_or_else(|e| {
+            warn!("Preferences: {e}");
+            Default::default()
+        })
+    }
+    pub fn save_preferences(&self, user: u64, prefs: &crate::Preferences) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        tx.open_table(PREFS)?
+            .insert(user, serde_json::to_vec(prefs)?.as_slice())?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn listen(
+        &self,
+        key: (u64, i32, u64),
+        track: &Track,
+        ms: u64,
+        started: bool,
+    ) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        {
+            let mut table = tx.open_table(STATS)?;
+            let mut item: crate::Listening = match table.get(key)? {
+                Some(v) => serde_json::from_slice(v.value())?,
+                None => crate::Listening {
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    ..Default::default()
+                },
+            };
+            item.ms += ms;
+            item.plays += u64::from(started);
+            table.insert(key, serde_json::to_vec(&item)?.as_slice())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn report(&self, user: u64, period: crate::Period) -> Result<crate::Report> {
+        let (from, to) = period.bounds(chrono::Local::now().date_naive());
+        let tx = self.db.begin_read()?;
+        let table = tx.open_table(STATS)?;
+        let rows = table.range((user, from, 0)..=(user, to, u64::MAX))?;
+        Ok(crate::Report::build(rows.flatten().filter_map(|(k, v)| {
+            let (_, day, id) = k.value();
+            Some((day, id, serde_json::from_slice(v.value()).ok()?))
+        })))
+    }
     pub fn load_config(&self) -> AppConfig {
         let read_txn = match self.db.begin_read() {
             Ok(tx) => tx,
@@ -127,12 +188,46 @@ impl LocalDb {
         Ok(())
     }
 
+    /// Restore only the local preferences belonging to the authenticated user.
+    pub fn restore_account_preferences(&self, user_id: u64) -> Result<()> {
+        let read = self.db.begin_read()?;
+        let table = read.open_table(CONFIG_TABLE)?;
+        if let Some(data) = table.get(format!("local_account_{user_id}").as_str())? {
+            let (likes, removed, artists): (Vec<Track>, Vec<u64>, Vec<FavoriteArtist>) =
+                serde_json::from_slice(data.value())?;
+            self.save_local_only_likes(&likes)?;
+            self.save_local_removed_like_ids(&removed)?;
+            self.save_favorite_artists(&artists)?;
+        }
+        Ok(())
+    }
+
     pub fn clear_account_cache(&self) -> Result<()> {
         let write_txn = self.db.begin_write()?;
         {
             let mut profile_tbl = write_txn.open_table(PROFILE_TABLE)?;
             let _ = profile_tbl.remove("me")?;
         }
+        if let Some(profile) = self.load_profile() {
+            let archive = serde_json::to_vec(&(
+                self.load_local_only_likes(),
+                self.load_local_removed_like_ids(),
+                self.load_favorite_artists(),
+            ))?;
+            write_txn.open_table(CONFIG_TABLE)?.insert(
+                format!("local_account_{}", profile.id).as_str(),
+                archive.as_slice(),
+            )?;
+        }
+        write_txn
+            .open_table(CONFIG_TABLE)?
+            .remove("local_removed_like_ids")?;
+        write_txn.delete_table(HISTORY_TABLE)?;
+        write_txn.open_table(HISTORY_TABLE)?;
+        write_txn.delete_table(FAVORITE_ARTISTS_TABLE)?;
+        write_txn.open_table(FAVORITE_ARTISTS_TABLE)?;
+        write_txn.delete_table(LOCAL_LIKES_TABLE)?;
+        write_txn.open_table(LOCAL_LIKES_TABLE)?;
         write_txn.delete_table(LIKES_TABLE)?;
         write_txn.open_table(LIKES_TABLE)?;
         write_txn.delete_table(PLAYLISTS_TABLE)?;
@@ -171,6 +266,14 @@ impl LocalDb {
             }
         }
         tracks
+    }
+
+    pub fn save_playlist(&self, playlist: &Playlist) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        tx.open_table(PLAYLISTS_TABLE)?
+            .insert(playlist.id, serde_json::to_vec(playlist)?.as_slice())?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn save_playlists(&self, playlists: &[Playlist]) -> Result<()> {
@@ -212,11 +315,9 @@ impl LocalDb {
             let mut table = write_txn.open_table(HISTORY_TABLE)?;
             table.insert(timestamp_ms, bytes.as_slice())?;
 
-            let keys: Vec<u64> = table.iter()?.flatten().map(|(k, _)| k.value()).collect();
-            if keys.len() > MAX_HISTORY_ENTRIES {
-                for old_key in keys.iter().take(keys.len() - MAX_HISTORY_ENTRIES) {
-                    let _ = table.remove(*old_key)?;
-                }
+            use redb::ReadableTableMetadata;
+            while table.len()? > MAX_HISTORY_ENTRIES as u64 {
+                table.pop_first()?;
             }
         }
         write_txn.commit()?;
@@ -382,6 +483,27 @@ mod tests {
             Some("https://i1.sndcdn.com/artworks-000-badge.jpg")
         );
 
+        db.save_profile(&UserProfile {
+            id: 1,
+            username: "alice".into(),
+            permalink: "alice".into(),
+            avatar_url: None,
+        })
+        .unwrap();
+        db.save_local_only_likes(&loaded).unwrap();
+        db.save_local_removed_like_ids(&[22]).unwrap();
+        db.record_history(&sample_track, 1).unwrap();
+        db.clear_account_cache().unwrap();
+        db.restore_account_preferences(2).unwrap();
+        assert!(db.load_profile().is_none());
+        assert!(db.load_history().is_empty());
+        assert!(db.load_liked_tracks().is_empty());
+        assert!(db.load_local_only_likes().is_empty());
+        assert!(db.load_local_removed_like_ids().is_empty());
+        db.restore_account_preferences(1).unwrap();
+        assert_eq!(db.load_local_only_likes()[0].id, 12345);
+        assert_eq!(db.load_local_removed_like_ids(), [22]);
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

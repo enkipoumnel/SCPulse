@@ -11,9 +11,11 @@ mod artist;
 mod artists;
 mod center;
 mod equalizer;
+pub(crate) mod extras;
 mod for_you;
 mod fullscreen;
 mod home;
+pub(crate) use for_you::{mix_queries, top_artists, ArtistSummary};
 mod player_bar;
 mod playlists;
 mod right_panel;
@@ -34,7 +36,30 @@ use settings::*;
 use sidebar::*;
 use track_list::*;
 
+const BOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Bold,
+    ..iced::Font::DEFAULT
+};
+fn divider<'a>() -> Element<'a, Message> {
+    container(horizontal_space())
+        .width(Length::Fill)
+        .height(1)
+        .style(theme::divider_line)
+        .into()
+}
+fn vertical_divider<'a>() -> Element<'a, Message> {
+    container(iced::widget::vertical_space())
+        .width(1)
+        .height(Length::Fill)
+        .style(theme::divider_line)
+        .into()
+}
 pub(crate) const PAGE_SIZE: usize = 25;
+
+// SoundCloud metadata may need glyphs from multiple system fonts.
+fn metadata_text<'a>(value: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(value).shaping(text::Shaping::Advanced)
+}
 
 pub(super) fn tip<'a>(
     content: impl Into<Element<'a, Message>>,
@@ -81,7 +106,9 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
             row![
                 app_icon,
                 text("SCPulse").size(12).color(theme::TEXT_PRIMARY),
-                text(track_suffix).size(11).color(theme::TEXT_MUTED),
+                metadata_text(track_suffix)
+                    .size(11)
+                    .color(theme::TEXT_MUTED),
                 horizontal_space(),
             ]
             .spacing(8)
@@ -95,7 +122,7 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
             left: 12.0,
         })
         .width(Length::Fill)
-        .height(Length::Fixed(34.0))
+        .height(Length::Fixed(28.0))
         .align_y(Alignment::Center),
     )
     .on_press(Message::DragWindow);
@@ -176,18 +203,21 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
         },
     );
 
-    let mut controls = row![].spacing(4).align_y(Alignment::Center).padding(Padding {
-        top: 0.0,
-        right: 8.0,
-        bottom: 0.0,
-        left: 4.0,
-    });
+    let mut controls = row![]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 4.0,
+        });
     if let Some((ref tag, ref url)) = app.available_update {
         controls = controls.push(tip(
             button(
                 text(format!("Обновление {tag}"))
                     .size(11)
-                    .color(theme::ACCENT_BRIGHT),
+                    .color(theme::colors().accent_bright),
             )
             .on_press(Message::OpenExternalUrl(url.clone()))
             .padding([4, 9])
@@ -196,6 +226,11 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
         ));
     }
     controls = controls
+        .push(
+            button(text("Мини").size(11))
+                .on_press(Message::Overlay)
+                .style(theme::ghost_icon_button(app.overlay.is_some())),
+        )
         .push(winter_btn)
         .push(min_btn)
         .push(max_btn)
@@ -204,7 +239,7 @@ fn build_title_bar(app: &ScPulseUi) -> Element<'_, Message> {
     row![drag_region, controls]
         .align_y(Alignment::Center)
         .width(Length::Fill)
-        .height(Length::Fixed(34.0))
+        .height(Length::Fixed(28.0))
         .into()
 }
 
@@ -219,15 +254,10 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
         let sidebar = build_sidebar(app);
         let center = build_center_area(app);
 
-        let main_shell = container(row![sidebar, center].height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::main_shell_box);
-
+        let main_shell = row![sidebar, vertical_divider(), center].height(Length::Fill);
         if show_right {
             let right_panel = build_right_panel(app);
-            row![main_shell, right_panel]
-                .spacing(10)
+            row![main_shell, vertical_divider(), right_panel]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -236,17 +266,8 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
         }
     };
 
-    let body = column![workspace, player_bar]
-        .spacing(10)
-        .padding(Padding {
-            top: 2.0,
-            right: 10.0,
-            bottom: 10.0,
-            left: 10.0,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
-
+    let body = column![workspace, divider(), player_bar].height(Length::Fill);
+    let title_bar = container(title_bar).style(|_| theme::surface(theme::colors().bg_surface));
     let root = column![title_bar, body]
         .spacing(0)
         .width(Length::Fill)
@@ -261,7 +282,9 @@ pub fn build_main_view(app: &ScPulseUi) -> Element<'_, Message> {
             theme::app_root
         });
 
-    if app.config.winter_mode {
+    if let Some(track) = &app.menu {
+        stack![root_container, extras::menu(app, track)].into()
+    } else if app.config.winter_mode {
         stack![root_container, widgets::snow_overlay(app.bg_time)]
             .width(Length::Fill)
             .height(Length::Fill)

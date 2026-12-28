@@ -36,7 +36,7 @@ pub(super) fn build_equalizer_view(app: &ScPulseUi) -> Element<'_, Message> {
     let header = row![
         column![
             row![
-                widgets::icon(IconKind::Sliders, 18.0, theme::ACCENT_BRIGHT),
+                widgets::icon(IconKind::Sliders, 18.0, theme::colors().accent_bright),
                 text("Эквалайзер")
                     .size(20)
                     .font(BOLD_FONT)
@@ -58,7 +58,11 @@ pub(super) fn build_equalizer_view(app: &ScPulseUi) -> Element<'_, Message> {
         .spacing(4),
         horizontal_space(),
         toggler(eq.enabled)
-            .label(if eq.enabled { "Активен" } else { "Выключен" })
+            .label(if eq.enabled {
+                "Активен"
+            } else {
+                "Выключен"
+            })
             .on_toggle(Message::ToggleEqualizer)
             .size(18)
             .text_size(12)
@@ -138,7 +142,7 @@ pub(super) fn build_equalizer_view(app: &ScPulseUi) -> Element<'_, Message> {
         let db_color = if !eq.enabled {
             theme::TEXT_DIM
         } else if db > 0.05 {
-            theme::ACCENT_BRIGHT
+            theme::colors().accent_bright
         } else if db < -0.05 {
             theme::TEXT_SECONDARY
         } else {

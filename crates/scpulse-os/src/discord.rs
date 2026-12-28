@@ -26,7 +26,7 @@ type IpcStream = UnixStream;
 /// Spawns a zero-overhead Discord Rich Presence bridge over Windows Named Pipe (`\\.\pipe\discord-ipc-*`)
 /// or Linux/macOS Unix domain sockets (`$XDG_RUNTIME_DIR/discord-ipc-*`, Flatpak, Snap, `/tmp`).
 /// Never blocks playback and stays completely silent when Discord is not running.
-pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
+pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>, mut enabled: bool) {
     let client_id = std::env::var("SCPULSE_DISCORD_APP_ID")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -48,6 +48,18 @@ pub fn spawn_discord_rpc(mut event_rx: broadcast::Receiver<CoreEvent>) {
                 };
 
                 match ev {
+                    CoreEvent::ConfigUpdated(config) => {
+                        enabled = config.discord_rpc_enabled;
+                        if !enabled {
+                            active_track = None;
+                            if let Some(mut p) = pipe.take() {
+                                nonce_counter += 1;
+                                let _ = send_clear_activity(&mut p, nonce_counter);
+                            }
+                            last_connect_attempt = None;
+                        }
+                    }
+                    _ if !enabled => continue,
                     CoreEvent::TrackStarted(track) => {
                         active_track = Some(*track.clone());
                         ensure_connected(&mut pipe, &mut last_connect_attempt, &client_id);

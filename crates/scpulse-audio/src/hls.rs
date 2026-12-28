@@ -123,8 +123,10 @@ pub fn spawn_ram_stream_reader(
     };
     let (tx, rx) = mpsc::channel::<Result<Bytes, String>>(capacity);
 
+    let playlist_ms = Arc::new(AtomicU64::new(0));
+    let duration_out = playlist_ms.clone();
     let task_cancel = cancel_flag.clone();
-    rt_handle.spawn(async move {
+    let download = rt_handle.spawn(async move {
         let active_cache = if start_ms == 0 { cache_target } else { None };
         let res = match protocol {
             StreamProtocol::Hls => {
@@ -135,11 +137,13 @@ pub fn spawn_ram_stream_reader(
                     &tx,
                     &task_cancel,
                     &actual_start_ms_out,
+                    &duration_out,
                     active_cache,
                 )
                 .await
             }
-            _ => {
+            StreamProtocol::Other(_) => Err("Unsupported stream protocol".into()),
+            StreamProtocol::Progressive => {
                 actual_start_ms_out.store(0, Ordering::Relaxed);
                 prefetch_progressive(&http, &stream_url, &tx, &task_cancel, active_cache).await
             }
@@ -154,6 +158,8 @@ pub fn spawn_ram_stream_reader(
     });
 
     RamChannelReader {
+        playlist_ms,
+        abort: download.abort_handle(),
         rx,
         current_chunk: Bytes::new(),
         offset: 0,
@@ -169,6 +175,7 @@ async fn prefetch_hls_segments(
     tx: &mpsc::Sender<Result<Bytes, String>>,
     cancel_flag: &AtomicBool,
     actual_start_ms_out: &AtomicU64,
+    duration_out: &AtomicU64,
     cache_target: Option<CacheRecordTarget>,
 ) -> Result<(), String> {
     let m3u8_text = http
@@ -182,7 +189,21 @@ async fn prefetch_hls_segments(
         .await
         .map_err(|e| e.to_string())?;
 
+    if has_encrypted_segments(&m3u8_text) {
+        return Err("Encrypted HLS is not supported".into());
+    }
     let playlist = parse_m3u8_playlist(&m3u8_text, m3u8_url);
+
+    if m3u8_text
+        .lines()
+        .any(|line| line.trim() == "#EXT-X-ENDLIST")
+    {
+        let duration = playlist
+            .segments
+            .iter()
+            .fold(0u64, |sum, s| sum.saturating_add(s.duration_ms));
+        duration_out.store(duration, Ordering::Relaxed);
+    }
 
     // Find segment index matching `start_ms` for instant HLS seeking
     let (start_idx, elapsed_ms) = find_hls_seek_segment(&playlist.segments, start_ms);
@@ -312,6 +333,14 @@ impl Drop for TempCacheWriter {
     }
 }
 
+fn has_encrypted_segments(manifest: &str) -> bool {
+    manifest.lines().any(|line| {
+        line.trim()
+            .strip_prefix("#EXT-X-KEY:")
+            .is_some_and(|attrs| attrs.trim() != "METHOD=NONE")
+    })
+}
+
 fn find_hls_seek_segment(segments: &[HlsSegment], start_ms: u64) -> (usize, u64) {
     if start_ms == 0 || segments.is_empty() {
         return (0, 0);
@@ -410,6 +439,8 @@ async fn prefetch_progressive(
 
 /// Synchronous `std::io::Read` bridge consumed by Symphonia on the dedicated audio decoding thread.
 pub struct RamChannelReader {
+    pub(crate) playlist_ms: Arc<AtomicU64>,
+    pub(crate) abort: tokio::task::AbortHandle,
     rx: mpsc::Receiver<Result<Bytes, String>>,
     current_chunk: Bytes,
     offset: usize,
@@ -452,6 +483,14 @@ impl Read for RamChannelReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_encrypted_hls_before_fetching_segments() {
+        assert!(has_encrypted_segments(
+            "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI=\"test\""
+        ));
+        assert!(!has_encrypted_segments("#EXTM3U\n#EXT-X-KEY:METHOD=NONE"));
+    }
 
     #[test]
     fn parses_m3u8_with_init_map_and_segments() {

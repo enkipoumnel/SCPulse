@@ -29,14 +29,15 @@ struct CdpVersionInfo {
     ws_url: Option<String>,
 }
 
-/// Launches an isolated, single-purpose Edge App-Mode login window (`--app=https://soundcloud.com/signin`)
-/// in a separate OS process with a temporary profile directory.
-///
-/// As soon as SoundCloud sets the `oauth_token` cookie, the helper immediately kills the browser
-/// process tree and wipes the temporary profile directory so **0 bytes of WebView/Edge remain in RAM**.
+/// Both paths use only SCPulse's dedicated browser profile. Never open a
+/// second process on that profile while a silent renewal is finishing.
+static PROFILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn login_via_temporary_webview(
     proxy_url: Option<&str>,
+    rejected: Option<&str>,
 ) -> Result<String, WebViewAuthError> {
+    let _guard = PROFILE_LOCK.lock().await;
     let Some(browser_bin) = find_browser_executable().await else {
         open_url_in_system_browser("https://soundcloud.com/signin")
             .map_err(WebViewAuthError::BrowserNotFound)?;
@@ -81,13 +82,14 @@ pub async fn login_via_temporary_webview(
         if let Ok(resp) = http.get(&version_endpoint).send().await {
             if let Ok(info) = resp.json::<CdpVersionInfo>().await {
                 if let Some(ws_url) = info.ws_url {
-                    if let Ok(Some(token)) = poll_cookies_over_cdp(&ws_url).await {
-                        info!("Captured SoundCloud oauth_token from persistent login window!");
+                    if let Ok(Ok(Some(token))) = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        poll_cookies_over_cdp(&ws_url, rejected),
+                    )
+                    .await
+                    {
                         extracted_token = Some(token);
-                        // Politely request browser shutdown via CDP and give Chromium a moment
-                        // to flush its SQLite Cookies database to disk before exiting.
-                        let _ = close_browser_over_cdp(&ws_url).await;
-                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        window.finish_login(&ws_url).await;
                         break;
                     }
                 }
@@ -256,7 +258,11 @@ async fn find_browser_executable() -> Option<PathBuf> {
 /// Silently refreshes the SoundCloud `oauth_token` using the saved persistent Chromium auth
 /// profile (`--headless=new`) when SoundCloud rotates the web session cookie.
 /// Terminates the headless browser immediately after grabbing the fresh token (0 MB left in RAM).
-pub async fn refresh_oauth_token_silently(proxy_url: Option<&str>) -> Option<String> {
+pub async fn refresh_oauth_token_silently(
+    proxy_url: Option<&str>,
+    rejected: Option<&str>,
+) -> Option<String> {
+    let _guard = PROFILE_LOCK.lock().await;
     let profile_dir = persistent_auth_profile_dir()?;
     if !profile_dir.exists() {
         return None;
@@ -287,7 +293,7 @@ pub async fn refresh_oauth_token_silently(proxy_url: Option<&str>) -> Option<Str
         .build()
         .ok()?;
     let version_endpoint = format!("http://127.0.0.1:{debug_port}/json/version");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut refreshed: Option<String> = None;
 
     while tokio::time::Instant::now() < deadline {
@@ -297,11 +303,14 @@ pub async fn refresh_oauth_token_silently(proxy_url: Option<&str>) -> Option<Str
         if let Ok(resp) = http.get(&version_endpoint).send().await {
             if let Ok(info) = resp.json::<CdpVersionInfo>().await {
                 if let Some(ws_url) = info.ws_url {
-                    if let Ok(Some(token)) = poll_cookies_over_cdp(&ws_url).await {
-                        info!("Silently refreshed SoundCloud oauth_token!");
+                    if let Ok(Ok(Some(token))) = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        poll_cookies_over_cdp(&ws_url, rejected),
+                    )
+                    .await
+                    {
                         refreshed = Some(token);
-                        let _ = close_browser_over_cdp(&ws_url).await;
-                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        window.finish_login(&ws_url).await;
                         break;
                     }
                 }
@@ -439,6 +448,13 @@ impl TempChromiumWindow {
                 Err(WebViewAuthError::ProcessError(e.to_string()))
             }
         }
+    }
+
+    async fn finish_login(&mut self, ws_url: &str) {
+        // Let the website finish sign-in, then allow Chromium to flush its profile.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), close_browser_over_cdp(ws_url)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
     }
 
     /// Terminates the browser process tree and deletes the profile directory if ephemeral.
@@ -762,7 +778,17 @@ pub(crate) fn extract_datadome_value(raw: &str) -> Option<String> {
     }
 }
 
-async fn poll_cookies_over_cdp(ws_url: &str) -> Result<Option<String>, String> {
+fn usable_session(domain: &str, value: &str, rejected: Option<&str>) -> bool {
+    let host = domain.trim_start_matches('.');
+    (host == "soundcloud.com" || host.ends_with(".soundcloud.com"))
+        && !value.trim().is_empty()
+        && Some(value) != rejected
+}
+
+async fn poll_cookies_over_cdp(
+    ws_url: &str,
+    rejected: Option<&str>,
+) -> Result<Option<String>, String> {
     let response = cdp_single_command(ws_url, r#"{"id":1,"method":"Storage.getCookies"}"#).await?;
     let json: serde_json::Value =
         serde_json::from_str(&response).map_err(|e| format!("Invalid CDP JSON: {e}"))?;
@@ -776,7 +802,7 @@ async fn poll_cookies_over_cdp(ws_url: &str) -> Result<Option<String>, String> {
             let name = cookie.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let domain = cookie.get("domain").and_then(|v| v.as_str()).unwrap_or("");
             let value = cookie.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            if name == "oauth_token" && domain.contains("soundcloud.com") && !value.is_empty() {
+            if name == "oauth_token" && usable_session(domain, value, rejected) {
                 return Ok(Some(value.to_string()));
             }
         }
@@ -932,6 +958,14 @@ async fn read_unmasked_ws_frame(stream: &mut TcpStream) -> Result<Vec<u8>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewal_ignores_rejected_session_and_other_domains() {
+        assert!(!usable_session(".soundcloud.com", "old", Some("old")));
+        assert!(!usable_session("notsoundcloud.com", "new", None));
+        assert!(!usable_session("soundcloud.com.test", "new", None));
+        assert!(usable_session(".soundcloud.com", "new", Some("old")));
+    }
 
     #[test]
     fn websocket_frame_encoding_roundtrip() {

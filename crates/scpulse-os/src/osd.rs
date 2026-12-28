@@ -51,6 +51,9 @@ pub struct OsdToastWindow {
 }
 
 impl OsdToastWindow {
+    pub fn set_corner(&mut self, corner: OsdCorner) {
+        self.corner = corner;
+    }
     /// # Safety
     /// Must be called on the Win32 UI thread that owns the OSD window; handles must be valid.
     pub unsafe fn create(corner: OsdCorner, duration_ms: u64) -> Option<Self> {
@@ -93,7 +96,7 @@ impl OsdToastWindow {
             return None;
         }
 
-        // Translucent dark-purple glass (~80% opacity)
+        // Translucent graphite glass (~80% opacity)
         SetLayeredWindowAttributes(hwnd, 0, 204, LWA_ALPHA);
 
         // Rounded corners (OS takes ownership of HRGN after SetWindowRgn succeeds)
@@ -188,8 +191,8 @@ unsafe extern "system" fn osd_wnd_proc(
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
 
-            // Deep purple SCPulse background #130E24
-            let bg_brush = CreateSolidBrush(rgb(19, 14, 36));
+            // Deep graphite SCPulse background
+            let bg_brush = CreateSolidBrush(rgb(18, 19, 22));
             let full_rect = RECT {
                 left: 0,
                 top: 0,
@@ -199,8 +202,8 @@ unsafe extern "system" fn osd_wnd_proc(
             FillRect(hdc, &full_rect, bg_brush);
             DeleteObject(bg_brush as _);
 
-            // Signature SCPulse violet-purple left accent bar #B589FF
-            let accent_brush = CreateSolidBrush(rgb(181, 137, 255));
+            // Signature SCPulse lime left accent bar
+            let accent_brush = CreateSolidBrush(rgb(202, 255, 54));
             let bar_rect = RECT {
                 left: 0,
                 top: 0,
@@ -210,8 +213,8 @@ unsafe extern "system" fn osd_wnd_proc(
             FillRect(hdc, &bar_rect, accent_brush);
             DeleteObject(accent_brush as _);
 
-            // Subtle rounded violet border #5C3E98
-            let border_pen = CreatePen(PS_SOLID, 1, rgb(92, 62, 152));
+            // Subtle rounded graphite border
+            let border_pen = CreatePen(PS_SOLID, 1, rgb(52, 53, 58));
             let old_pen = SelectObject(hdc, border_pen as _);
             let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
             RoundRect(hdc, 0, 0, OSD_WIDTH, OSD_HEIGHT, 14, 14);
@@ -281,7 +284,7 @@ unsafe extern "system" fn osd_wnd_proc(
                 font_name.as_ptr(),
             );
             SelectObject(hdc, sub_font as _);
-            SetTextColor(hdc, rgb(167, 158, 192));
+            SetTextColor(hdc, rgb(166, 167, 175));
 
             let mut sub_rect = RECT {
                 left: 16,
@@ -298,10 +301,10 @@ unsafe extern "system" fn osd_wnd_proc(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
 
-            // Liked heart badge in SCPulse Purple #B589FF
+            // Liked heart badge in lime
             if content.liked {
                 SelectObject(hdc, title_font as _);
-                SetTextColor(hdc, rgb(181, 137, 255));
+                SetTextColor(hdc, rgb(202, 255, 54));
                 let mut heart_rect = RECT {
                     left: OSD_WIDTH - 34,
                     top: 12,

@@ -2,9 +2,7 @@ use super::{open_artist_msg, tip, truncate_str};
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, RightPanelMode, ScPulseUi};
-use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, text,
-};
+use iced::widget::{button, column, container, horizontal_space, row, scrollable, text};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use scpulse_core::lyrics::LyricsState;
 use scpulse_core::{format_duration_ms, PlaybackStatus};
@@ -14,18 +12,23 @@ pub(super) fn build_right_panel(app: &ScPulseUi) -> Element<'_, Message> {
     let middle_card = build_queue_or_lyrics_card(app);
     let sources_card = build_sources_card(app);
 
-    column![now_playing_card, middle_card, sources_card]
-        .spacing(10)
-        .width(Length::Fixed(304.0))
-        .height(Length::Fill)
-        .into()
+    column![
+        now_playing_card,
+        super::divider(),
+        middle_card,
+        super::divider(),
+        sources_card
+    ]
+    .width(Length::Fixed(288.0))
+    .height(Length::Fill)
+    .into()
 }
 
 pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
     let (title, artist, duration_ms, seed, art_handle, real_wf) = match &app.snapshot.current_track
     {
         Some(t) => (
-            truncate_str(&t.title, 26),
+            truncate_str(&t.title, 44),
             truncate_str(&t.artist, 26),
             t.duration_ms,
             t.id,
@@ -54,12 +57,9 @@ pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
 
     let is_playing = app.snapshot.status == PlaybackStatus::Playing;
 
-    let mut top_row = row![
-        text("Сейчас играет").size(11).color(theme::TEXT_MUTED),
-        horizontal_space(),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
+    let mut top_row = row![horizontal_space(),]
+        .spacing(4)
+        .align_y(Alignment::Center);
 
     if app.snapshot.current_track.is_some() {
         top_row = top_row.push(tip(
@@ -86,8 +86,8 @@ pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
     let cover = widgets::track_cover(
         seed,
         art_handle,
-        Length::Fixed(116.0),
-        Length::Fixed(116.0),
+        Length::Fixed(56.0),
+        Length::Fixed(56.0),
         16.0,
     );
 
@@ -133,29 +133,44 @@ pub(super) fn build_now_playing_card(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let artist_el: Element<'_, Message> = if let Some(cur) = &app.snapshot.current_track {
-        button(text(artist).size(12))
+        button(super::metadata_text(artist).size(12))
             .on_press(open_artist_msg(cur))
             .padding(0)
             .style(theme::artist_link_button)
             .into()
     } else {
-        text(artist).size(12).color(theme::TEXT_MUTED).into()
+        super::metadata_text(artist)
+            .size(12)
+            .color(theme::TEXT_MUTED)
+            .into()
     };
 
     let card_fg = column![
-        top_row,
-        cover,
+        container(top_row)
+            .height(50)
+            .align_y(Alignment::Center)
+            .padding([0, 14]),
+        super::divider(),
         column![
-            text(title).size(15).color(theme::TEXT_PRIMARY),
-            artist_el,
+            text("Сейчас играет").size(13).font(super::BOLD),
+            row![
+                cover,
+                column![
+                    artist_el,
+                    super::metadata_text(title)
+                        .size(13)
+                        .color(theme::TEXT_PRIMARY)
+                ]
+                .spacing(3)
+                .width(Length::Fill)
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            wave_row
         ]
-        .spacing(2)
-        .align_x(Alignment::Center),
-        wave_row,
+        .spacing(10)
+        .padding(14)
     ]
-    .spacing(10)
-    .align_x(Alignment::Center)
-    .padding(14)
     .width(Length::Fill);
 
     container(card_fg)
@@ -168,27 +183,43 @@ pub(super) fn build_queue_or_lyrics_card(app: &ScPulseUi) -> Element<'_, Message
     let queue_active = app.right_panel_mode == RightPanelMode::Queue;
     let lyrics_active = app.right_panel_mode == RightPanelMode::Lyrics;
 
-    let mut tab_bar = row![
-        button(text(format!("Очередь ({})", app.active_queue.len())).size(12))
-            .on_press(Message::SetRightPanelMode(RightPanelMode::Queue))
-            .padding([5, 10])
-            .style(theme::nav_button(queue_active)),
-        button(text("Live Lyrics").size(12))
-            .on_press(Message::SetRightPanelMode(RightPanelMode::Lyrics))
-            .padding([5, 10])
-            .style(theme::nav_button(lyrics_active)),
-        horizontal_space(),
+    let tab = |label: String, active: bool, mode| {
+        let line = container(horizontal_space()).height(2).style(move |_| {
+            theme::surface(if active {
+                theme::colors().accent
+            } else {
+                theme::colors().border_subtle
+            })
+        });
+        button(
+            column![
+                text(label).size(12).color(if active {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_MUTED
+                }),
+                line
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding(0)
+        .style(theme::ghost_icon_button(false))
+        .on_press(Message::SetRightPanelMode(mode))
+    };
+    let tab_bar = row![
+        tab(
+            format!("Очередь ({})", app.active_queue.len()),
+            queue_active,
+            RightPanelMode::Queue
+        ),
+        tab(
+            "Live Lyrics (LRCLIB)".into(),
+            lyrics_active,
+            RightPanelMode::Lyrics
+        )
     ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-
-    if lyrics_active {
-        tab_bar = tab_bar.push(
-            container(text("LIVE").size(9))
-                .padding([3, 7])
-                .style(theme::status_pill_accent),
-        );
-    }
+    .spacing(6);
 
     let body: Element<'_, Message> = match app.right_panel_mode {
         RightPanelMode::Queue => build_queue_list(app),
@@ -205,7 +236,6 @@ pub(super) fn build_queue_or_lyrics_card(app: &ScPulseUi) -> Element<'_, Message
 
 pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
     let mut list = column![].spacing(4).width(Length::Fill);
-    let current_id = app.snapshot.current_track.as_ref().map(|t| t.id);
 
     if app.active_queue.is_empty() {
         list = list.push(
@@ -218,9 +248,33 @@ pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
             .snapshot
             .queue_index
             .min(app.active_queue.len().saturating_sub(1));
-        for (offset, track) in app.active_queue[start_idx..].iter().take(15).enumerate() {
+        let pages = (app.active_queue.len() - start_idx).div_ceil(crate::views::PAGE_SIZE);
+        let page = app.queue_page.min(pages - 1);
+        if pages > 1 {
+            list = list.push(
+                row![
+                    button(text("←"))
+                        .on_press_maybe(
+                            (page > 0).then_some(Message::QueuePage(page.saturating_sub(1)))
+                        )
+                        .style(theme::pill_subtle_button),
+                    text(format!("{} / {}", page + 1, pages)).size(12),
+                    button(text("→"))
+                        .on_press_maybe((page + 1 < pages).then_some(Message::QueuePage(page + 1)))
+                        .style(theme::pill_subtle_button)
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+        for (offset, track) in app.active_queue[start_idx..]
+            .iter()
+            .enumerate()
+            .skip(page * crate::views::PAGE_SIZE)
+            .take(crate::views::PAGE_SIZE)
+        {
             let actual_idx = start_idx + offset;
-            let is_current = current_id == Some(track.id);
+            let is_current = actual_idx == start_idx;
             let cover = widgets::track_cover(
                 track.id,
                 app.artwork_cache.get(&track.id),
@@ -232,14 +286,14 @@ pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
             let row_item = row![
                 cover,
                 column![
-                    text(truncate_str(&track.title, 21))
+                    super::metadata_text(truncate_str(&track.title, 21))
                         .size(12)
                         .color(if is_current {
-                            theme::ACCENT_BRIGHT
+                            theme::colors().accent_bright
                         } else {
                             theme::TEXT_PRIMARY
                         }),
-                    text(truncate_str(&track.artist, 21))
+                    super::metadata_text(truncate_str(&track.artist, 21))
                         .size(10)
                         .color(theme::TEXT_MUTED),
                 ]
@@ -252,13 +306,21 @@ pub(super) fn build_queue_list(app: &ScPulseUi) -> Element<'_, Message> {
             .spacing(8)
             .align_y(Alignment::Center);
 
-            list = list.push(
+            let item = iced::widget::mouse_area(
                 button(row_item)
                     .on_press(Message::PlayQueueAt(actual_idx))
                     .width(Length::Fill)
                     .padding([5, 6])
                     .style(theme::queue_row_button(is_current)),
-            );
+            )
+            .on_right_press(Message::QueueMenu(actual_idx));
+            list = list.push(super::extras::draggable(
+                app,
+                None,
+                actual_idx,
+                track.id,
+                item.into(),
+            ));
         }
     }
 
@@ -284,7 +346,7 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
         LyricsState::Loading => container(
             text("Ищем текст песни...")
                 .size(normal_size)
-                .color(theme::ACCENT_BRIGHT),
+                .color(theme::colors().accent_bright),
         )
         .padding([12, 4])
         .into(),
@@ -298,7 +360,11 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
         LyricsState::Plain(lines) => {
             let mut col = column![].spacing(8).width(Length::Fill);
             for line in lines {
-                col = col.push(text(line).size(normal_size).color(theme::TEXT_SECONDARY));
+                col = col.push(
+                    super::metadata_text(line)
+                        .size(normal_size)
+                        .color(theme::TEXT_SECONDARY),
+                );
             }
             scrollable(col)
                 .height(Length::Fill)
@@ -325,9 +391,9 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                     .current_track
                     .as_ref()
                     .map(|t| app.cover_accent_for(t.id))
-                    .unwrap_or(theme::ACCENT)
+                    .unwrap_or(theme::colors().accent)
             } else {
-                theme::ACCENT
+                theme::colors().accent
             };
             let active_text_accent = Color::from_rgb(
                 (active_accent.r + (1.0 - active_accent.r) * 0.35).clamp(0.0, 1.0),
@@ -335,6 +401,8 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                 (active_accent.b + (1.0 - active_accent.b) * 0.35).clamp(0.0, 1.0),
             );
 
+            let pos = app.seek_preview_ms.unwrap_or(app.display_position_ms);
+            let active = lines.partition_point(|l| l.time_ms <= pos).checked_sub(1);
             for (idx, line) in lines.iter().enumerate() {
                 let dist = (idx as f32 - focus).abs();
                 // Smooth cubic ease-out proximity [0.0..=1.0] for Apple-Music-style line transitions
@@ -352,6 +420,33 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                 let bar_h = (bar_max_h * prox).max(0.0);
                 let bar_alpha = prox;
 
+                let label: Element<'_, Message> = if app.config.karaoke
+                    && active == Some(idx)
+                    && !line.words.is_empty()
+                {
+                    let word = line
+                        .words
+                        .partition_point(|(ms, _)| *ms <= pos)
+                        .checked_sub(1);
+                    let spans = line
+                        .words
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, s))| {
+                            iced::widget::span::<Message, _>(s.as_str()).color(if word == Some(i) {
+                                active_accent
+                            } else {
+                                theme::TEXT_SECONDARY
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    iced::widget::rich_text(spans).size(font_size).into()
+                } else {
+                    super::metadata_text(&line.text)
+                        .size(font_size)
+                        .color(line_color)
+                        .into()
+                };
                 let item: Element<'_, Message> = if bar_h > 1.5 {
                     row![
                         container(horizontal_space())
@@ -368,13 +463,13 @@ pub(super) fn build_lyrics_body(app: &ScPulseUi, large: bool) -> Element<'_, Mes
                                 },
                                 ..Default::default()
                             }),
-                        text(&line.text).size(font_size).color(line_color),
+                        label,
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center)
                     .into()
                 } else {
-                    text(&line.text).size(font_size).color(line_color).into()
+                    label
                 };
 
                 col = col.push(

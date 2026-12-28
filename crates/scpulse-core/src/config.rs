@@ -17,6 +17,7 @@ pub struct HotkeyConfig {
     pub volume_up: String,
     pub volume_down: String,
     pub toggle_like: String,
+    pub duck: String,
 }
 
 impl Default for HotkeyConfig {
@@ -27,6 +28,7 @@ impl Default for HotkeyConfig {
             prev_track: "Ctrl+Alt+ArrowLeft".to_string(),
             volume_up: "Ctrl+Alt+ArrowUp".to_string(),
             volume_down: "Ctrl+Alt+ArrowDown".to_string(),
+            duck: "Ctrl+Alt+KeyM".into(),
             toggle_like: "Ctrl+Alt+KeyL".to_string(),
         }
     }
@@ -57,6 +59,9 @@ impl Default for EqSettings {
 pub struct AppConfig {
     /// Linear UI volume [0.0..=1.0], mapped to perceptual curve in audio engine.
     pub volume: f32,
+    pub appearance: Appearance,
+    pub discord_duck: bool,
+    pub karaoke: bool,
     /// Automatically enqueue SoundCloud Track Station radio when queue ends.
     pub autoplay_station: bool,
     /// Show click-through Borderless in-game OSD toast on track change / like.
@@ -119,6 +124,9 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             volume: 0.70,
+            appearance: Appearance::default(),
+            discord_duck: false,
+            karaoke: true,
             autoplay_station: true,
             osd_enabled: true,
             osd_corner: OsdCorner::TopRight,
@@ -138,4 +146,23 @@ impl Default for AppConfig {
             crossfade_secs: 3,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Palette {
+    #[default]
+    Pulse,
+    Amoled,
+    Midnight,
+    Frost,
+    Graphite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub palette: Palette,
+    pub dynamic: bool,
+    pub background: Option<[u8; 3]>,
+    pub accent: Option<[u8; 3]>,
 }

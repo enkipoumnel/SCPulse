@@ -11,20 +11,19 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
     let sidebar_w = if app.window_width < 980.0 {
         188.0
     } else {
-        222.0
+        208.0
     };
     let brand = row![
         widgets::brand_logo(is_playing, app.anim_phase),
-        text("SCPulse").size(19).color(theme::TEXT_PRIMARY),
+        text("SCPulse")
+            .size(18)
+            .font(super::BOLD)
+            .color(theme::TEXT_PRIMARY),
     ]
     .spacing(10)
     .align_y(Alignment::Center)
-    .padding(Padding {
-        top: 6.0,
-        right: 8.0,
-        bottom: 14.0,
-        left: 8.0,
-    });
+    .height(50)
+    .padding([0, 18]);
 
     let mut nav = column![
         nav_item(
@@ -70,6 +69,13 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
             Message::SelectTab(ActiveTab::History),
         ),
         nav_item(
+            IconKind::Sliders,
+            "Статистика".into(),
+            None,
+            app.active_tab == ActiveTab::Stats,
+            Message::SelectTab(ActiveTab::Stats)
+        ),
+        nav_item(
             IconKind::Search,
             "Поиск".to_string(),
             (!app.search_results.is_empty()).then_some(app.search_results.len()),
@@ -89,14 +95,6 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
 
     let cache_mb = (app.cache_size_bytes as f64) / (1024.0 * 1024.0);
     nav = nav
-        .push(
-            container(text("Моя медиатека").size(12).color(theme::TEXT_MUTED)).padding(Padding {
-                top: 10.0,
-                right: 8.0,
-                bottom: 4.0,
-                left: 8.0,
-            }),
-        )
         .push(nav_item(
             IconKind::Sliders,
             if app.config.equalizer.enabled {
@@ -124,8 +122,9 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
         ));
 
     if !app.playlists.is_empty() {
+        nav = nav.push(super::divider());
         nav = nav.push(
-            container(text("Ваши плейлисты").size(11).color(theme::TEXT_DIM)).padding(Padding {
+            container(text("ВАШИ ПЛЕЙЛИСТЫ").size(11).color(theme::TEXT_DIM)).padding(Padding {
                 top: 10.0,
                 right: 8.0,
                 bottom: 4.0,
@@ -151,7 +150,7 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
 
     let (status_color, status_text, action_label, action_msg) = match &app.username {
         Some(user) => (
-            theme::STATUS_GREEN,
+            theme::colors().status_green,
             format!("@{user}"),
             if app.is_syncing {
                 "Синхронизация…"
@@ -183,8 +182,8 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
                         ..Default::default()
                     }),
                 column![
-                    text("Источники").size(12).color(theme::TEXT_PRIMARY),
-                    text(truncate_str(&status_text, 22))
+                    text("Источник").size(12).color(theme::TEXT_PRIMARY),
+                    super::metadata_text(truncate_str(&status_text, 22))
                         .size(11)
                         .color(theme::TEXT_MUTED),
                 ]
@@ -211,7 +210,7 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
             .on_press(action_msg)
             .width(Length::Fill)
             .padding([8, 10])
-            .style(theme::pill_subtle_button),
+            .style(theme::subtle_button),
         ]
         .spacing(10),
     )
@@ -219,14 +218,19 @@ pub(super) fn build_sidebar(app: &ScPulseUi) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::card_box);
 
-    let sidebar_col = column![brand, nav_scroll, source_card]
-        .spacing(8)
-        .height(Length::Fill);
+    let sidebar_col = column![
+        column![brand, super::divider()],
+        column![nav_scroll, source_card]
+            .spacing(8)
+            .padding(8)
+            .height(Length::Fill)
+    ]
+    .spacing(8)
+    .height(Length::Fill);
 
     container(sidebar_col)
         .width(Length::Fixed(sidebar_w))
         .height(Length::Fill)
-        .padding(12)
         .style(theme::sidebar_box)
         .into()
 }
@@ -239,12 +243,23 @@ pub(super) fn nav_item<'a>(
     msg: Message,
 ) -> Element<'a, Message> {
     let icon_color = if active {
-        theme::ACCENT_BRIGHT
+        theme::TEXT_PRIMARY
     } else {
         theme::TEXT_MUTED
     };
 
+    let marker = container(horizontal_space())
+        .width(2)
+        .height(18)
+        .style(move |_| {
+            theme::surface(if active {
+                theme::ORANGE
+            } else {
+                iced::Color::TRANSPARENT
+            })
+        });
     let mut content = row![
+        marker,
         widgets::icon(icon_kind, 15.0, icon_color),
         text(label).size(13),
         horizontal_space(),
@@ -253,17 +268,21 @@ pub(super) fn nav_item<'a>(
     .align_y(Alignment::Center);
 
     if let Some(count) = badge_count {
-        content = content.push(text(count.to_string()).size(11).color(if active {
-            theme::ACCENT_BRIGHT
-        } else {
-            theme::TEXT_DIM
-        }));
+        content = content.push(
+            container(
+                text(count.to_string())
+                    .size(10)
+                    .color(theme::TEXT_SECONDARY),
+            )
+            .padding([2, 6])
+            .style(theme::card_box),
+        );
     }
 
     button(content)
         .on_press(msg)
         .width(Length::Fill)
-        .padding([7, 10])
+        .padding([6, 3])
         .style(theme::nav_button(active))
         .into()
 }

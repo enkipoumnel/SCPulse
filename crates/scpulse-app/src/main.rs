@@ -102,6 +102,11 @@ fn run_gui_app(runtime: &tokio::runtime::Runtime, start_minimized: bool) -> Resu
     // Run native iced::daemon on main thread (blocks until Quit SCPulse)
     let gui_res = scpulse_ui::run_gui(launch_args);
     core.send(PlayerCommand::Shutdown);
+    // Allow the controller to commit the last short listening interval before runtime teardown.
+    runtime.block_on(async {
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(2), core.wait_for_shutdown()).await;
+    });
     if let Err(err) = gui_res {
         anyhow::bail!("GUI error: {err}");
     }

@@ -1,59 +1,125 @@
 <p align="center">
-  <img src="assets/scpulse-icon.png" width="112" height="112" alt="SCPulse" />
+  <img src="assets/scpulse-icon.png" width="92" height="92" alt="Логотип SCPulse">
 </p>
-
 <h1 align="center">SCPulse</h1>
-
 <p align="center">
-  <strong>Ultra-lightweight native SoundCloud desktop player built in Rust for gamers on Windows &amp; Linux</strong><br/>
-  <code>~97 MB RAM</code> with Vulkan GUI open &bull; <code>0.0% GPU</code> in Game Mode / Tray &bull; 2-thread async runtime
+  Неофициальный плеер SoundCloud для Windows и Linux на Rust.<br>
+  Личные подборки, синхронные тексты и управление музыкой во время игры.
+</p>
+<p align="center">
+  <a href="https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-windows-x86_64.exe"><strong>Скачать для Windows x64</strong></a>
+  · <a href="https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-linux-x86_64.tar.gz"><strong>Скачать для Linux x64</strong></a>
+  · <a href="https://github.com/enkipoumnel/SCPulse/releases">Все сборки</a>
 </p>
 
----
+![Годовой отчёт в теме Midnight Purple на демонстрационных данных](assets/screenshots/stats.png)
 
-## Features
+## Начало работы
 
-- **Real-Time 5-Band Biquad Equalizer** — `60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz` with 7 presets (`Плоский`, `Bass Boost`, `Phonk / Trap`, `Вокал`, `Электроника`, `Рок`, `Ночной`), manual `-12..+12 dB` sliders, soft `tanh` headroom limiter, and 1-click toggle back to your previous tab/fullscreen view.
-- **Fullscreen Live Lyrics + Genius Fallback** — synced LRC lyrics via `lrclib.net` with automatic fallback to **Genius**, blurred track cover backdrop, automatic cover-extracted accent colors, calm Apple-Music-style ambient gradient motion + subtle cover float (with 1-click toggle).
-- **Winter Mode (Snowfall)** — 1-click snowflake toggle in the titlebar & Settings for gentle mouse-transparent falling snow across the UI with frosty ice-blue accents.
-- **Personal SoundCloud Hub** — Likes (preserving local likes across syncs), Playlists, Stream feed, «Моя волна» recommendations, «Для вас» genre/mood mixes, clickable Artist Profiles, and Favorite/Followed Artists.
-- **Persistent Zero-RAM Auth** — isolated Chromium login profile (`0 MB` left in RAM after closing) with silent headless token refresh so you never have to re-login manually.
-- **High-Priority Audio Engine & Smooth Crossfade** — pure-Rust `Symphonia` streaming decoder (160 kbps AAC HQ prioritized), equal-power **Crossfade (1–5 s)** between tracks, 3-second PCM buffer, elevated audio thread priority (zero Alt+Tab stutters), sample-accurate HLS seeking, and optional LRU offline disk cache.
-- **Unobtrusive Update Checker** — checks GitHub Releases silently on startup and offers 1-click download when a new version is out.
-- **Game Mode & Cross-Platform OS Integrations**:
-  - **Windows:** Single-instance Win32 Mutex guard, custom dark-purple System Tray menu, Global Gaming Hotkeys (`Ctrl+Alt+Space/Arrows/L`), Windows SMTC (`Win+G` Game Bar & media keys), Click-Through Borderless OSD toast, Discord Rich Presence, Autostart.
-  - **Linux:** Native Wayland/X11 GUI (`iced` Vulkan/tiny-skia), ALSA/PipeWire audio, `notify-send` desktop OSD toasts, Discord Rich Presence, XDG autostart (`~/.config/autostart/scpulse.desktop`), `0600` token storage, and `.desktop` launcher + 256×256 icon (`linux/install.sh`).
+**Windows.** Скачайте и запустите [EXE](https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-windows-x86_64.exe). Установка не требуется. Для обновления сначала выйдите из SCPulse через значок в трее. Крестик по умолчанию скрывает окно, и при повторном запуске откроется уже работающая версия.
 
-## Quick Start
+**Linux.** Распакуйте [архив](https://github.com/enkipoumnel/SCPulse/releases/download/latest/scpulse-linux-x86_64.tar.gz) и запустите `./scpulse gui`. Для установки в меню приложений из исходников используйте [скрипт установки](#сборка-из-исходников).
 
-### Windows
-Download the ready-to-run **`SCPulse.exe`** from [GitHub Releases](https://github.com/enkipoumnel/SCPulse/releases/latest) (no Rust or dependencies required), or build from source:
+**Первый трек.** Нажмите `Ctrl+F` и введите название, исполнителя или ссылку SoundCloud. Чтобы загрузить избранное, плейлисты и ленту, откройте «Настройки» и войдите в SoundCloud. Для входа нужен браузер на базе Chromium.
+
+## Что послушать
+
+- **Моя волна** подбирает музыку по вашему избранному. В разделе «Для вас» также есть миксы по жанрам и настроению, «Микс дня» и «Забытые хиты».
+- **Похожие треки.** Нажмите **•••** у трека или щёлкните правой кнопкой по обложке в нижней панели. На странице артиста кнопка «Похожие исполнители» собирает треки других авторов на основе нескольких песен выбранного музыканта.
+- **Исключения.** В меню трека можно исключить трек или артиста из рекомендаций. Вернуть их можно в настройках. Избранное и плейлисты останутся на месте.
+- **Машина времени.** Выберите диско, хиты 90-х, нулевые, 2010-е или конкретный год начиная с 2010-го. Подборки формируются через поиск SoundCloud, поэтому в них встречаются ремиксы и более поздние публикации.
+
+![Раздел «Для вас» с подборками по годам](assets/screenshots/waves.png)
+
+## Плеер и оформление
+
+| Функция | Как пользоваться |
+| --- | --- |
+| Очередь и плейлисты | Перетащите трек за **≡** на другую строку текущей страницы. Порядок в плейлисте сохраняется локально. При синхронизации новые треки добавляются в конец. |
+| Звук | Настройте пятиполосный эквалайзер, выберите устройство вывода и длительность кроссфейда от 1 до 5 секунд. Переход можно отключить. |
+| Тексты и караоке | Нажмите на строку для перемотки. Если в расширенном LRC есть временные метки слов, плеер подсвечивает их по очереди. Без них остаётся построчная подсветка или обычный текст. |
+| Темы | Выберите Pulse, AMOLED Black, Midnight Purple, Frosted Blue или Graphite. Можно включить цвета по обложке или ввести свои цвета фона и акцента в формате `#RRGGBB`. |
+| Статистика | Откройте текущий день, неделю с понедельника, месяц или год. «Итоги года» показывают любимых артистов и треки, самый активный день и график по месяцам. |
+
+Статистика собирается на этом устройстве с первого запуска версии с этой функцией. Рейтинг учитывает время воспроизведения. Перемотка вперёд не добавляет пропущенное время. На скриншотах показаны демонстрационные данные.
+
+<details>
+<summary>Настройки оформления и Discord</summary>
+
+![Настройки цветов, караоке и приглушения](assets/screenshots/settings.png)
+
+</details>
+
+## Во время игры
+
+![Компактный плеер с обложкой и прогрессом](assets/screenshots/overlay.png)
+
+Кнопка **Мини** открывает компактный плеер поверх других окон. Перетаскивайте его за обложку. В Windows основное окно можно закрыть в трей, оставив мини-плеер на экране. Если оверлей не нужен, закройте и его. В Linux игровой режим сворачивает основное окно.
+
+**Приглушение в Discord** в Windows по умолчанию отключено. Разрешение включается в «Настройки → Разговор в Discord». Во время воспроизведения SCPulse проверяет уровни звука настольного Discord, пока у него активен аудиовход. Аудио не записывается и не передаётся. Возможны срабатывания на другие звуки Discord. Показ текущего трека в Discord Rich Presence включается отдельно.
+
+### Горячие клавиши
+
+| Действие | Глобально в Windows | В окне плеера |
+| --- | --- | --- |
+| Пауза или продолжение | `Ctrl+Alt+Space` | `Ctrl+Space` |
+| Предыдущий или следующий трек | `Ctrl+Alt+←` / `→` | — |
+| Громкость | `Ctrl+Alt+↑` / `↓` | — |
+| Ограничить громкость до 10% или снять ограничение | `Ctrl+Alt+M` | Клик по динамику |
+| Добавить в избранное или убрать из него | `Ctrl+Alt+L` | Клик по сердцу |
+| Перемотка на 5 секунд | — | `Ctrl+←` / `→` |
+| Поиск | — | `Ctrl+F` |
+
+## Аккаунт и локальные данные
+
+- SCPulse импортирует лайки SoundCloud. Изменения избранного и порядка треков в SCPulse не отправляются в SoundCloud.
+- Для входа используется отдельный профиль браузера. Плеер проверяет сохранённый сеанс и при необходимости пробует его восстановить. SoundCloud может запросить повторное подтверждение. Токен хранится в диспетчере учётных данных Windows или в файле с правами `0600` в Linux.
+- Выход из аккаунта удаляет сеанс, профиль входа, активную библиотеку и недавнюю историю. Локальные изменения избранного, любимые артисты, порядок плейлистов, исключения и статистика сохраняются отдельно для каждого аккаунта.
+- Аудиокеш общий для устройства и остаётся после выхода. Его можно очистить в настройках. Доступность потоков и текстов зависит от внешних сервисов.
+
+## Сборка из исходников
+
+Понадобятся Git и актуальная стабильная версия Rust.
+
+```sh
+git clone https://github.com/enkipoumnel/SCPulse.git
+cd SCPulse
+```
+
+**Windows**
+
 ```powershell
-cargo build --release -p scpulse-app
+cargo build --release --locked -p scpulse-app
 .\target\release\scpulse.exe
 ```
 
-### Linux (Ubuntu / Debian)
+**Ubuntu / Debian**
+
 ```bash
-sudo apt install pkg-config libasound2-dev libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
-./linux/install.sh
-scpulse gui
+sudo apt install build-essential pkg-config libasound2-dev libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+bash linux/install.sh
+~/.local/bin/scpulse gui
 ```
 
-### CLI Commands
-```bash
-scpulse login                  # Sign in via temporary isolated browser window
-scpulse likes                  # Stream your Liked Tracks
-scpulse search "kavinsky"      # Search SoundCloud
-scpulse play "home resonance"  # Play a track or SoundCloud URL
-scpulse tray                   # Launch minimized to System Tray (Game Mode)
+### Командная строка
+
+```sh
+scpulse login
+scpulse likes
+scpulse search "ambient"
+scpulse play "night drive"
+scpulse tray
 ```
 
-## Workspace Architecture
+### Структура проекта
 
-- `crates/scpulse-core` — Domain models, `AppConfig` & `EqSettings`, OS credential store (Windows Credential Manager / Linux `0600` file), pure-Rust ACID cache (`redb`), LRC parser, procedural multi-res app icon.
-- `crates/scpulse-sc` — SoundCloud `api-v2` client (auto `client_id` refresh, network auto-retry, Likes/Playlists/Stream/Artists, persistent isolated Chromium auth, LRCLIB + Genius lyrics).
-- `crates/scpulse-audio` — `.m3u8` HLS prefetcher, `Symphonia` decoder, lock-free 5-band biquad EQ, real-time audio telemetry, dedicated playback thread (WASAPI / ALSA / PipeWire), LRU offline audio cache.
-- `crates/scpulse-os` — Cross-platform OS integrations (Win32 Tray/Hotkeys/SMTC/OSD/Single-Instance Mutex + Linux `notify-send`/XDG autostart + Discord Rich Presence).
-- `crates/scpulse-ui` — Native frameless Rust GUI (`iced` 0.13 with Vulkan/tiny-skia, adaptive FPS, blurred cover & accent extraction, ambient motion & winter snow overlays).
-- `crates/scpulse-app` — Core controller, CLI & desktop binary.
+| Модуль | Назначение |
+| --- | --- |
+| [scpulse-app](crates/scpulse-app) | Запуск, команды, очередь и синхронизация |
+| [scpulse-audio](crates/scpulse-audio) | Декодирование, HLS, кроссфейд, эквалайзер и кеш |
+| [scpulse-core](crates/scpulse-core) | Модели, настройки, хранилище redb, статистика и разбор LRC |
+| [scpulse-os](crates/scpulse-os) | Трей, системные медиаклавиши, уведомления и Discord |
+| [scpulse-sc](crates/scpulse-sc) | Клиент SoundCloud, авторизация, обложки и тексты |
+| [scpulse-ui](crates/scpulse-ui) | Интерфейс на iced, темы, оверлей и визуализация |
+
+Для локальной проверки выполните `cargo test --workspace --locked` и `cargo clippy --workspace --all-targets --locked`. При обновлении ветки `main` [GitHub Actions](https://github.com/enkipoumnel/SCPulse/actions/workflows/release.yml) собирает Windows и Linux и публикует файлы с контрольными суммами в [Rolling](https://github.com/enkipoumnel/SCPulse/releases/tag/latest).

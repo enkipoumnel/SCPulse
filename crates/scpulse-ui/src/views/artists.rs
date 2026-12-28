@@ -39,10 +39,13 @@ fn format_followers_short(n: u64) -> String {
 pub(super) fn build_artists_view(app: &ScPulseUi) -> Element<'_, Message> {
     let header = row![
         column![
-            text(format!("Избранные артисты ({})", app.favorite_artists.len()))
-                .size(20)
-                .font(BOLD_FONT)
-                .color(theme::TEXT_PRIMARY),
+            text(format!(
+                "Избранные артисты ({})",
+                app.favorite_artists.len()
+            ))
+            .size(20)
+            .font(BOLD_FONT)
+            .color(theme::TEXT_PRIMARY),
             text("Ваши подписки SoundCloud и добавленные в избранное исполнители")
                 .size(12)
                 .color(theme::TEXT_MUTED),
@@ -137,10 +140,7 @@ pub(super) fn build_artists_view(app: &ScPulseUi) -> Element<'_, Message> {
     .into()
 }
 
-fn build_artist_card<'a>(
-    app: &'a ScPulseUi,
-    artist: &'a FavoriteArtist,
-) -> Element<'a, Message> {
+fn build_artist_card<'a>(app: &'a ScPulseUi, artist: &'a FavoriteArtist) -> Element<'a, Message> {
     let avatar = widgets::track_cover(
         artist.id,
         app.artist_avatar_for(artist.id),
@@ -155,15 +155,19 @@ fn build_artist_card<'a>(
         truncate_str(&artist.username, 20)
     };
 
-    let heart_btn = button(widgets::icon(IconKind::HeartFilled, 13.0, theme::ACCENT))
-        .on_press(Message::ToggleFavoriteArtist(artist.clone()))
-        .padding(5)
-        .style(theme::ghost_icon_button(true));
+    let heart_btn = button(widgets::icon(
+        IconKind::HeartFilled,
+        13.0,
+        theme::colors().accent,
+    ))
+    .on_press(Message::ToggleFavoriteArtist(artist.clone()))
+    .padding(5)
+    .style(theme::ghost_icon_button(true));
 
     let card_body = column![
         row![horizontal_space(), heart_btn].width(Length::Fill),
         avatar,
-        text(title_str)
+        super::metadata_text(title_str)
             .size(14)
             .font(BOLD_FONT)
             .color(theme::TEXT_PRIMARY),

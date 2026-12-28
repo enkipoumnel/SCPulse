@@ -2,6 +2,7 @@
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    pub words: Vec<(u64, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,10 +101,46 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
         if timestamps.is_empty() || rest.is_empty() {
             continue;
         }
+        let first = timestamps[0];
+        let mut words = Vec::new();
+        let mut start = first;
+        let mut remaining = rest;
+        let mut offset = 0;
+        while let Some(open) = remaining[offset..].find('<').map(|x| x + offset) {
+            let Some(end) = remaining[open..].find('>').map(|x| x + open) else {
+                break;
+            };
+            let Some(ms) = parse_lrc_timestamp(&remaining[open + 1..end]) else {
+                offset = open + 1;
+                continue;
+            };
+            if open > 0 {
+                words.push((start, remaining[..open].to_owned()));
+            }
+            start = ms;
+            remaining = &remaining[end + 1..];
+            offset = 0;
+        }
+        let text = if remaining.len() != rest.len() {
+            words.push((start, remaining.to_owned()));
+            words
+                .iter()
+                .map(|(_, word)| word.as_str())
+                .collect::<String>()
+        } else {
+            rest.to_owned()
+        };
+        if text.is_empty() {
+            continue;
+        }
         for ts in timestamps {
             lines.push(LyricLine {
                 time_ms: ts,
-                text: rest.to_string(),
+                text: text.clone(),
+                words: words
+                    .iter()
+                    .map(|(time, s)| (ts.saturating_add(time.saturating_sub(first)), s.clone()))
+                    .collect(),
             });
         }
     }
@@ -124,9 +161,11 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
         0 => 0,
         1 => frac_clean.parse::<u64>().ok()? * 100,
         2 => frac_clean.parse::<u64>().ok()? * 10,
-        _ => frac_clean[..3].parse::<u64>().ok()?,
+        _ => frac_clean.get(..3)?.parse::<u64>().ok()?,
     };
-    Some(mins * 60_000 + secs * 1000 + frac_ms)
+    mins.checked_mul(60_000)?
+        .checked_add(secs.checked_mul(1000)?)?
+        .checked_add(frac_ms)
 }
 
 #[cfg(test)]
@@ -143,6 +182,13 @@ mod tests {
         assert_eq!(lines[1].time_ms, 62_300);
     }
 
+    #[test]
+    fn enhanced_words_keep_spacing() {
+        let lines = parse_lrc("[00:01.00]<00:01.05>один <00:01.50>два<00:02.00>");
+        assert_eq!(lines[0].text, "один два");
+        assert_eq!(lines[0].words[1], (1500, "два".into()));
+        assert!(parse_lrc("[00:03.00]три")[0].words.is_empty());
+    }
     #[test]
     fn normalizes_soundcloud_titles() {
         let (a, t) = normalize_track_query("uploader", "FACE - Юморист (prod. by Tec)");

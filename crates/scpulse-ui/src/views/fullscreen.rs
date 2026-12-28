@@ -42,7 +42,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     };
     let is_playing = app.snapshot.status == PlaybackStatus::Playing;
     let viz_enabled = app.config.fullscreen_visualizer;
-    let accent = app.cover_accent_for(seed);
+    let accent = theme::colors().accent;
     let accent_bright = Color::from_rgb(
         (accent.r + (1.0 - accent.r) * 0.30).clamp(0.0, 1.0),
         (accent.g + (1.0 - accent.g) * 0.30).clamp(0.0, 1.0),
@@ -264,20 +264,25 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let fs_artist_el: Element<'_, Message> = if let Some(cur) = &app.snapshot.current_track {
-        button(text(artist).size(14))
+        button(super::metadata_text(artist).size(14))
             .on_press(open_artist_msg(cur))
             .padding(0)
             .style(theme::artist_link_button)
             .into()
     } else {
-        text(artist).size(14).color(theme::TEXT_SECONDARY).into()
+        super::metadata_text(artist)
+            .size(14)
+            .color(theme::TEXT_SECONDARY)
+            .into()
     };
 
     let left_player = column![
         vertical_space(),
         cover,
         column![
-            text(title).size(24).color(theme::TEXT_PRIMARY),
+            super::metadata_text(title)
+                .size(24)
+                .color(theme::TEXT_PRIMARY),
             fs_artist_el,
         ]
         .spacing(4)
@@ -327,7 +332,7 @@ pub(super) fn build_fullscreen_player(app: &ScPulseUi) -> Element<'_, Message> {
             app.bg_time,
             app.bass_energy,
             is_playing,
-            Some(accent),
+            Some(app.cover_accent_for(seed)),
             blurred_bg.is_some(),
         );
 

@@ -34,31 +34,33 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         10.0,
     );
 
-    let is_compact_bar = app.window_width < 920.0;
+    let is_compact_bar = app.window_width < 980.0;
     let bar_artist_text = truncate_str(&artist, if is_compact_bar { 16 } else { 26 });
     let bar_artist_el: Element<'_, Message> = if let Some(cur) = &app.snapshot.current_track {
-        button(text(bar_artist_text).size(11))
+        button(super::metadata_text(bar_artist_text).size(11))
             .on_press(open_artist_msg(cur))
             .padding(0)
             .style(theme::artist_link_button)
             .into()
     } else {
-        text(bar_artist_text)
+        super::metadata_text(bar_artist_text)
             .size(11)
             .color(theme::TEXT_MUTED)
             .into()
     };
 
     let left_info = row![
-        cover,
+        iced::widget::mouse_area(cover).on_right_press(Message::TrackMenu(
+            app.snapshot.current_track.clone().map(Box::new)
+        )),
         column![
-            text(truncate_str(&title, if is_compact_bar { 18 } else { 28 }))
+            super::metadata_text(truncate_str(&title, if is_compact_bar { 18 } else { 28 }))
                 .size(13)
                 .color(theme::TEXT_PRIMARY),
             bar_artist_el,
         ]
         .spacing(2)
-        .width(Length::Fixed(if is_compact_bar { 126.0 } else { 180.0 })),
+        .width(Length::Fixed(if is_compact_bar { 100.0 } else { 180.0 })),
         button(widgets::icon(
             if liked {
                 IconKind::HeartFilled
@@ -67,7 +69,7 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
             },
             15.0,
             if liked {
-                theme::ACCENT
+                theme::colors().accent
             } else {
                 theme::TEXT_MUTED
             },
@@ -100,7 +102,7 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
                 IconKind::Shuffle,
                 14.0,
                 if app.snapshot.shuffle {
-                    theme::ACCENT_BRIGHT
+                    theme::colors().accent_bright
                 } else {
                     theme::TEXT_MUTED
                 },
@@ -126,8 +128,8 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
                     .align_y(Alignment::Center),
             )
             .on_press(Message::TogglePlayPause)
-            .width(Length::Fixed(38.0))
-            .height(Length::Fixed(38.0))
+            .width(Length::Fixed(34.0))
+            .height(Length::Fixed(34.0))
             .padding(0)
             .style(theme::play_circle_button),
             if is_buffering {
@@ -150,7 +152,7 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
                 IconKind::Repeat,
                 14.0,
                 if app.snapshot.repeat != RepeatMode::Off {
-                    theme::ACCENT_BRIGHT
+                    theme::colors().accent_bright
                 } else {
                     theme::TEXT_MUTED
                 },
@@ -176,9 +178,16 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
         .unwrap_or(app.display_position_ms)
         .min(max_ms);
 
-    let seek_slider = widgets::seek_bar(
-        active_pos_ms as f32,
-        max_ms as f32,
+    let seek_slider = widgets::interactive_waveform(
+        seed,
+        app.waveform_cache.get(&seed).map(Vec::as_slice),
+        active_pos_ms as f32 / max_ms as f32,
+        duration_ms > 0,
+        is_playing,
+        app.anim_phase,
+        512,
+        30.,
+        duration_ms,
         Message::SeekDragging,
         Message::SeekCommit,
     );
@@ -193,22 +202,40 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .color(theme::TEXT_MUTED);
 
     let center_block = row![controls_row, seek_slider, time_label]
-        .spacing(14)
+        .spacing(if is_compact_bar { 5 } else { 12 })
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
     let right_controls = row![
-        widgets::icon(IconKind::Volume, 14.0, theme::TEXT_MUTED),
+        tip(
+            button(widgets::icon(
+                IconKind::Volume,
+                14.,
+                if app.snapshot.ducked {
+                    theme::colors().accent
+                } else {
+                    theme::TEXT_MUTED
+                }
+            ))
+            .padding(1)
+            .on_press(Message::ToggleDuck)
+            .style(theme::ghost_icon_button(app.snapshot.ducked)),
+            if app.snapshot.ducked {
+                "Вернуть громкость"
+            } else {
+                "Приглушить до 10%"
+            }
+        ),
         slider(0.0..=1.0, app.snapshot.volume, Message::VolumeChanged)
             .step(0.01_f32)
-            .width(Length::Fixed(92.0))
+            .width(Length::Fixed(if is_compact_bar { 54. } else { 80. }))
             .style(theme::accent_slider),
         tip(
             button(widgets::icon(
                 IconKind::Sliders,
                 14.0,
                 if app.active_tab == ActiveTab::Equalizer || app.config.equalizer.enabled {
-                    theme::ACCENT_BRIGHT
+                    theme::colors().accent_bright
                 } else {
                     theme::TEXT_MUTED
                 },
@@ -221,11 +248,18 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
             "Эквалайзер",
         ),
         tip(
+            button(widgets::icon(IconKind::Queue, 14., theme::TEXT_MUTED))
+                .on_press(Message::ToggleRightPanel)
+                .padding(5)
+                .style(theme::ghost_icon_button(false)),
+            "Очередь"
+        ),
+        tip(
             button(widgets::icon(
                 IconKind::Expand,
                 14.0,
                 if app.fullscreen_player {
-                    theme::ACCENT_BRIGHT
+                    theme::colors().accent_bright
                 } else {
                     theme::TEXT_MUTED
                 },
@@ -240,13 +274,13 @@ pub(super) fn build_player_bar(app: &ScPulseUi) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let bar = row![left_info, center_block, right_controls]
-        .spacing(16)
+        .spacing(if is_compact_bar { 6 } else { 24 })
         .align_y(Alignment::Center)
-        .padding([10, 16]);
+        .padding([8, 14]);
 
     container(bar)
         .width(Length::Fill)
-        .height(Length::Fixed(72.0))
+        .height(Length::Fixed(60.0))
         .style(theme::player_bar_box)
         .into()
 }

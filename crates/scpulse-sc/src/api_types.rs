@@ -39,6 +39,9 @@ pub struct RawFormat {
 #[derive(Debug, Deserialize)]
 pub struct RawTranscoding {
     #[serde(default)]
+    pub snipped: bool,
+    pub duration: Option<u64>,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub preset: String,
@@ -93,6 +96,7 @@ pub struct RawTrackUser {
 /// All other fields are defaulted so we can detect stubs (`title.is_empty() && media.is_none()`) and batch-hydrate them.
 #[derive(Debug, Deserialize)]
 pub struct RawTrack {
+    pub policy: Option<String>,
     pub id: u64,
     #[serde(default)]
     pub title: String,
@@ -124,6 +128,8 @@ impl RawTrack {
             .map(|u| u.username)
             .unwrap_or_else(|| "Unknown Artist".to_string());
 
+        let full_ms = self.full_duration.unwrap_or(self.duration);
+        let snip = self.policy.as_deref() == Some("SNIP");
         let transcodings = self
             .media
             .map(|m| {
@@ -141,6 +147,21 @@ impl RawTrack {
                             other => StreamProtocol::Other(other.to_string()),
                         };
                         Transcoding {
+                            preview_ms: if t.snipped
+                                || snip
+                                || t.url.contains("/preview/")
+                                || (full_ms > 33_000
+                                    && t.duration.is_some_and(|d| (29_000..=31_000).contains(&d)))
+                            {
+                                Some(
+                                    [t.duration.unwrap_or(0), self.duration, 30_000]
+                                        .into_iter()
+                                        .find(|&ms| ms > 0 && ms < full_ms)
+                                        .unwrap_or(30_000),
+                                )
+                            } else {
+                                None
+                            },
                             url: t.url,
                             protocol,
                             mime_type,
@@ -171,6 +192,7 @@ impl RawTrack {
 
 #[derive(Debug, Deserialize)]
 pub struct RawPlaylist {
+    pub last_modified: Option<String>,
     pub id: u64,
     #[serde(default)]
     pub title: String,
@@ -207,6 +229,7 @@ impl RawPlaylist {
         };
 
         Playlist {
+            last_modified: self.last_modified,
             id: self.id,
             title: self.title,
             author,

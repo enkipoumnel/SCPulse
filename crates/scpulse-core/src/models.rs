@@ -9,6 +9,8 @@ pub enum StreamProtocol {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transcoding {
+    #[serde(default)]
+    pub preview_ms: Option<u64>,
     pub url: String,
     pub protocol: StreamProtocol,
     pub mime_type: String,
@@ -69,6 +71,8 @@ pub fn format_duration_ms(ms: u64) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playlist {
+    #[serde(default)]
+    pub last_modified: Option<String>,
     pub id: u64,
     pub title: String,
     pub author: String,

@@ -22,21 +22,139 @@ pub enum AudioError {
     WorkerDisconnected,
 }
 
-enum WorkerMsg {
-    PlayStream {
-        track_id: u64,
-        stream_url: String,
+/// A primed decoder with private telemetry. Prefetching cannot change the
+/// current track's progress, finish signal or audio device.
+pub struct PreparedTrack {
+    pub playlist_ms: u64,
+    source: SymphoniaStreamSource,
+    cancel: Arc<AtomicBool>,
+    local: Option<(PathBuf, String)>,
+    stream: Option<(String, StreamProtocol, String)>,
+}
+
+impl PreparedTrack {
+    pub async fn local(path: PathBuf, mime: String) -> Result<Box<Self>, String> {
+        tokio::task::spawn_blocking(move || {
+            let file = File::open(&path).map_err(|e| e.to_string())?;
+            let cancel = Arc::default();
+            let source = SymphoniaStreamSource::try_new_local_file(
+                file,
+                &mime,
+                0,
+                Arc::default(),
+                Arc::default(),
+                Arc::clone(&cancel),
+                Arc::default(),
+                Arc::default(),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Box::new(Self {
+                source,
+                cancel,
+                playlist_ms: 0,
+                local: Some((path, mime)),
+                stream: None,
+            }))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub async fn stream(
+        http: reqwest::Client,
+        url: String,
         protocol: StreamProtocol,
-        mime_type: String,
+        mime: String,
+        record: Option<(AudioDiskCache, u64)>,
+    ) -> Result<Box<Self>, String> {
+        Self::stream_at(http, url, protocol, mime, record, 0).await
+    }
+
+    pub async fn stream_at(
+        http: reqwest::Client,
+        url: String,
+        protocol: StreamProtocol,
+        mime: String,
+        record: Option<(AudioDiskCache, u64)>,
         start_ms: u64,
-        record_to_cache: bool,
-        crossfade_ms: u32,
-    },
-    PlayLocalFile {
-        path: PathBuf,
-        mime_type: String,
-        crossfade_ms: u32,
-    },
+    ) -> Result<Box<Self>, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let offset = Arc::new(AtomicU64::new(0));
+        let cache_target = record.map(|(cache, id)| {
+            let (tmp_path, final_path) = cache.paths_for_recording(id, &mime);
+            CacheRecordTarget {
+                cache,
+                tmp_path,
+                final_path,
+            }
+        });
+        let reader = spawn_ram_stream_reader(
+            &tokio::runtime::Handle::current(),
+            RamStreamRequest {
+                http,
+                stream_url: url.clone(),
+                protocol: protocol.clone(),
+                start_ms,
+                cancel_flag: cancel.clone(),
+                actual_start_ms_out: offset.clone(),
+                cache_target,
+            },
+        );
+        // A cancelled spawn_blocking task can still be waiting on the channel.
+        // Closing the producer wakes the probe and releases its temporary cache.
+        struct ProbeGuard(Option<tokio::task::AbortHandle>);
+        impl Drop for ProbeGuard {
+            fn drop(&mut self) {
+                if let Some(task) = self.0.take() {
+                    task.abort();
+                }
+            }
+        }
+        let playlist_ms = reader.playlist_ms.clone();
+        let mut guard = ProbeGuard(Some(reader.abort.clone()));
+        let prepared = tokio::task::spawn_blocking(move || {
+            let mut source = SymphoniaStreamSource::try_new(
+                reader,
+                &mime,
+                offset.clone(),
+                Arc::default(),
+                cancel.clone(),
+                Arc::default(),
+                Arc::default(),
+            )
+            .map_err(|e| e.to_string())?;
+            // HLS starts at the preceding segment, progressive streams at zero.
+            let segment_ms = offset.load(Ordering::Relaxed);
+            if start_ms > segment_ms {
+                source.skip_delta_ms(start_ms - segment_ms, segment_ms);
+                if offset.load(Ordering::Relaxed).saturating_add(100) < start_ms {
+                    return Err("Stream ended before resume position".into());
+                }
+            }
+            Ok(Box::new(Self {
+                source,
+                cancel,
+                playlist_ms: playlist_ms.load(Ordering::Relaxed),
+                stream: Some((url, protocol, mime)),
+                local: None,
+            }))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if prepared.is_ok() {
+            guard.0 = None;
+        }
+        prepared
+    }
+}
+
+enum WorkerMsg {
+    Play(
+        Box<PreparedTrack>,
+        u32,
+        tokio::sync::oneshot::Sender<Result<(), String>>,
+    ),
+    Http(reqwest::Client),
     Seek(u64),
     SetOutputDevice(Option<String>),
     Pause,
@@ -63,6 +181,7 @@ fn default_output_device_name() -> Option<String> {
 
 fn open_output_stream(
     preferred_name: Option<&str>,
+    fallback: &AtomicBool,
 ) -> Result<(OutputStream, OutputStreamHandle), String> {
     if let Some(target_name) = preferred_name.filter(|s| !s.trim().is_empty()) {
         let host = rodio::cpal::default_host();
@@ -82,6 +201,9 @@ fn open_output_stream(
             }
         }
     }
+    if preferred_name.is_some() {
+        fallback.store(true, Ordering::Release);
+    }
     OutputStream::try_default().map_err(|e| e.to_string())
 }
 
@@ -89,6 +211,8 @@ fn open_output_stream(
 #[derive(Clone)]
 pub struct AudioTelemetry {
     pub position_ms: Arc<AtomicU64>,
+    pub seek_failed: Arc<AtomicBool>,
+    pub device_fallback: Arc<AtomicBool>,
     pub track_finished: Arc<AtomicBool>,
     pub track_finished_notify: Arc<Notify>,
     /// Live sub-bass / kick envelope (`0..=1000`, representing `0.0..=1.0`) updated every ~6 ms.
@@ -106,10 +230,10 @@ pub struct AudioEngine {
 impl AudioEngine {
     pub fn spawn(
         rt_handle: tokio::runtime::Handle,
-        http: reqwest::Client,
+        mut http: reqwest::Client,
         initial_volume: f32,
         preferred_device: Option<String>,
-        disk_cache: AudioDiskCache,
+
         initial_eq: EqSettings,
     ) -> Result<Self, AudioError> {
         let (tx, mut rx) = mpsc::unbounded_channel::<WorkerMsg>();
@@ -120,7 +244,11 @@ impl AudioEngine {
         let shared_eq = Arc::new(SharedEqParams::from_settings(&initial_eq));
         let worker_eq = shared_eq.clone();
 
+        let seek_failed = Arc::new(AtomicBool::new(false));
+        let device_fallback = Arc::new(AtomicBool::new(false));
         let telemetry = AudioTelemetry {
+            seek_failed: seek_failed.clone(),
+            device_fallback: device_fallback.clone(),
             position_ms: position_ms.clone(),
             track_finished: track_finished.clone(),
             track_finished_notify: track_finished_notify.clone(),
@@ -136,6 +264,7 @@ impl AudioEngine {
                     _stream: OutputStream,
                     stream_handle: OutputStreamHandle,
                     preferred_device: Option<String>,
+                    fallback:Arc<AtomicBool>,
                     opened_device_name: Option<String>,
                     active_sink: Option<Arc<Sink>>,
                     active_cancel: Option<Arc<AtomicBool>>,
@@ -161,7 +290,7 @@ impl AudioEngine {
                         if self.preferred_device.is_none() {
                             let cur_default = default_output_device_name();
                             if cur_default.is_some() && cur_default != self.opened_device_name {
-                                if let Ok((new_stream, new_handle)) = open_output_stream(None) {
+                                if let Ok((new_stream, new_handle)) = open_output_stream(None,&self.fallback) {
                                     info!(
                                         "Default audio output changed ({:?} -> {:?}); reopened audio stream",
                                         self.opened_device_name, cur_default
@@ -249,7 +378,7 @@ impl AudioEngine {
                         let sink_res = Sink::try_new(&self.stream_handle).or_else(|first_err| {
                             warn!("WASAPI sink creation failed ({first_err}); reopening output stream");
                             if let Ok((new_stream, new_handle)) =
-                                open_output_stream(self.preferred_device.as_deref())
+                                open_output_stream(self.preferred_device.as_deref(),&self.fallback)
                             {
                                 self._stream = new_stream;
                                 self.stream_handle = new_handle;
@@ -324,7 +453,7 @@ impl AudioEngine {
                 let initial_opened_name = preferred_device
                     .clone()
                     .or_else(default_output_device_name);
-                let (stream, stream_handle) = match open_output_stream(preferred_device.as_deref())
+                let (stream, stream_handle) = match open_output_stream(preferred_device.as_deref(),&device_fallback)
                 {
                     Ok(pair) => {
                         let _ = init_tx.send(Ok(()));
@@ -338,7 +467,7 @@ impl AudioEngine {
 
                 info!("WASAPI Shared Mode audio thread initialized");
 
-                let mut state = WorkerState {
+                let mut state = WorkerState {fallback:device_fallback.clone(),
                     _stream: stream,
                     stream_handle,
                     preferred_device,
@@ -357,168 +486,35 @@ impl AudioEngine {
                     bass_level,
                 };
 
-                while let Some(msg) = rx.blocking_recv() {
+                let mut pending_seek=None;
+                while let Some(msg) = pending_seek.take().or_else(||rx.blocking_recv()) {
                     match msg {
-                        WorkerMsg::PlayStream {
-                            track_id,
-                            stream_url,
-                            protocol,
-                            mime_type,
-                            start_ms,
-                            record_to_cache,
-                            crossfade_ms,
-                        } => {
-                            state.current_local_file = None;
-                            state.current_stream =
-                                Some((stream_url.clone(), protocol.clone(), mime_type.clone()));
-                            let do_crossfade = crossfade_ms > 0
-                                && state.active_sink.as_ref().is_some_and(|s| !s.is_paused());
-                            if do_crossfade {
-                                // Silence outgoing track's position_ms & EOF immediately while we
-                                // probe the incoming HLS stream so its old timestamp never leaks
-                                // onto the incoming track's progress bar or triggers a double-skip.
-                                if let Some(prev_fading) = state.active_fading_out.as_ref() {
-                                    prev_fading.store(true, Ordering::Relaxed);
-                                }
-                                position_ms.store(start_ms, Ordering::Relaxed);
-                            } else {
+                        WorkerMsg::Http(client)=>http=client,
+                        WorkerMsg::Play(prepared,fade,reply)=>{seek_failed.store(false,Ordering::Release);
+                            if reply.is_closed(){continue;}
+                            let PreparedTrack{mut source,cancel,local,stream,..}=*prepared;
+                            let can_fade=fade>0 && state.active_sink.as_ref().is_some_and(|s|!s.is_paused()&&!s.empty());
+                            if can_fade {
+                                state.handoff_active_to_fade_out(&rt_handle,fade);
+                            }else{
                                 state.stop_active();
-                                position_ms.store(start_ms, Ordering::Relaxed);
                             }
-                            track_finished.store(false, Ordering::Relaxed);
-
-                            let cancel_flag = Arc::new(AtomicBool::new(false));
-                            let base_offset_ms = Arc::new(AtomicU64::new(start_ms));
-                            let cache_target = if record_to_cache && start_ms == 0 {
-                                let (tmp_path, final_path) =
-                                    disk_cache.paths_for_recording(track_id, &mime_type);
-                                Some(CacheRecordTarget {
-                                    cache: disk_cache.clone(),
-                                    tmp_path,
-                                    final_path,
-                                })
-                            } else {
-                                None
-                            };
-
-                            let reader = spawn_ram_stream_reader(
-                                &rt_handle,
-                                RamStreamRequest {
-                                    http: http.clone(),
-                                    stream_url,
-                                    protocol,
-                                    start_ms,
-                                    cancel_flag: cancel_flag.clone(),
-                                    actual_start_ms_out: base_offset_ms.clone(),
-                                    cache_target,
-                                },
-                            );
-
-                            match SymphoniaStreamSource::try_new(
-                                reader,
-                                &mime_type,
-                                base_offset_ms,
-                                position_ms.clone(),
-                                cancel_flag.clone(),
-                                track_finished.clone(),
-                                track_finished_notify.clone(),
-                            ) {
-                                Ok(source) => {
-                                    if do_crossfade {
-                                        state.handoff_active_to_fade_out(&rt_handle, crossfade_ms);
-                                        position_ms.store(start_ms, Ordering::Relaxed);
-                                    }
-                                    state.attach_sink(
-                                        &rt_handle,
-                                        source,
-                                        cancel_flag,
-                                        false,
-                                        if do_crossfade { crossfade_ms } else { 0 },
-                                    );
-                                }
-                                Err(err) => {
-                                    error!("Stream decode initialization failed: {err}");
-                                    cancel_flag.store(true, Ordering::Relaxed);
-                                    if do_crossfade {
-                                        state.stop_active();
-                                    }
-                                    track_finished.store(true, Ordering::Relaxed);
-                                    track_finished_notify.notify_one();
-                                }
-                            }
-                        }
-                        WorkerMsg::PlayLocalFile {
-                            path,
-                            mime_type,
-                            crossfade_ms,
-                        } => {
-                            state.current_stream = None;
-                            state.current_local_file = Some((path.clone(), mime_type.clone()));
-                            let do_crossfade = crossfade_ms > 0
-                                && state.active_sink.as_ref().is_some_and(|s| !s.is_paused());
-                            if do_crossfade {
-                                if let Some(prev_fading) = state.active_fading_out.as_ref() {
-                                    prev_fading.store(true, Ordering::Relaxed);
-                                }
-                                position_ms.store(0, Ordering::Relaxed);
-                            } else {
-                                state.stop_active();
-                                position_ms.store(0, Ordering::Relaxed);
-                            }
-                            track_finished.store(false, Ordering::Relaxed);
-
-                            let cancel_flag = Arc::new(AtomicBool::new(false));
-                            let base_offset_ms = Arc::new(AtomicU64::new(0));
-                            match File::open(&path) {
-                                Ok(file) => {
-                                    match SymphoniaStreamSource::try_new_local_file(
-                                        file,
-                                        &mime_type,
-                                        0,
-                                        base_offset_ms,
-                                        position_ms.clone(),
-                                        cancel_flag.clone(),
-                                        track_finished.clone(),
-                                        track_finished_notify.clone(),
-                                    ) {
-                                        Ok(source) => {
-                                            if do_crossfade {
-                                                state.handoff_active_to_fade_out(
-                                                    &rt_handle,
-                                                    crossfade_ms,
-                                                );
-                                                position_ms.store(0, Ordering::Relaxed);
-                                            }
-                                            state.attach_sink(
-                                                &rt_handle,
-                                                source,
-                                                cancel_flag,
-                                                false,
-                                                if do_crossfade { crossfade_ms } else { 0 },
-                                            );
-                                        }
-                                        Err(err) => {
-                                            error!(
-                                                "Cached file decode failed ({}): {err}",
-                                                path.display()
-                                            );
-                                            let _ = std::fs::remove_file(&path);
-                                            if do_crossfade {
-                                                state.stop_active();
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    error!("Failed to open cached track {}: {err}", path.display());
-                                }
-                            }
+                            state.current_local_file=local;
+                            state.current_stream=stream;
+                            position_ms.store(0,Ordering::Relaxed);
+                            track_finished.store(false,Ordering::Relaxed);
+                            source.attach_telemetry(position_ms.clone(),track_finished.clone(),track_finished_notify.clone());
+                            state.attach_sink(&rt_handle,source,cancel,false,if can_fade{fade}else{0});
+                            let result=state.active_sink.as_ref().map(|_|()).ok_or_else(||"Не удалось открыть устройство вывода".to_string());
+                            let _=reply.send(result);
                         }
                         WorkerMsg::SetOutputDevice(device_name) => {
-                            state.stop_active();
                             state.preferred_device = device_name.clone();
-                            match open_output_stream(device_name.as_deref()) {
+                            match open_output_stream(device_name.as_deref(),&device_fallback) {
                                 Ok((new_stream, new_handle)) => {
+                                    if state.active_sink.is_some() {
+                                        pending_seek=Some(WorkerMsg::Seek(position_ms.load(Ordering::Relaxed)));
+                                    }
                                     state._stream = new_stream;
                                     state.stream_handle = new_handle;
                                     state.opened_device_name =
@@ -529,11 +525,11 @@ impl AudioEngine {
                                     );
                                 }
                                 Err(err) => {
-                                    error!("Failed to switch WASAPI output device: {err}");
+                                    device_fallback.store(true,Ordering::Release);error!("Failed to switch WASAPI output device: {err}");
                                 }
                             }
                         }
-                        WorkerMsg::Seek(target_ms) => {
+                        WorkerMsg::Seek(target_ms) => {seek_failed.store(false,Ordering::Release);
                             let was_paused =
                                 state.active_sink.as_ref().is_some_and(|s| s.is_paused());
                             if let Some((path, mime_type)) = state.current_local_file.clone() {
@@ -632,8 +628,13 @@ impl AudioEngine {
                                     }
                                 }
                             }
+                            if state.active_sink.is_none(){
+                                seek_failed.store(true,Ordering::Release);
+                                track_finished_notify.notify_one();
+                            }
                         }
                         WorkerMsg::Pause => {
+                            state.stop_fading_out();
                             if let Some(sink) = &state.active_sink {
                                 sink.pause();
                             }
@@ -643,7 +644,8 @@ impl AudioEngine {
                                 sink.play();
                             }
                         }
-                        WorkerMsg::Stop => {
+                        WorkerMsg::Stop => {seek_failed.store(false,Ordering::Release);
+                            state.current_stream=None; state.current_local_file=None;
                             state.stop_active();
                             position_ms.store(0, Ordering::Relaxed);
                             track_finished.store(false, Ordering::Relaxed);
@@ -685,41 +687,18 @@ impl AudioEngine {
         &self.telemetry
     }
 
-    pub fn play_stream(
+    pub fn play_prepared(
         &self,
-        track_id: u64,
-        stream_url: String,
-        protocol: StreamProtocol,
-        mime_type: String,
-        record_to_cache: bool,
-        crossfade_ms: u32,
-    ) -> Result<(), AudioError> {
-        self.tx
-            .send(WorkerMsg::PlayStream {
-                track_id,
-                stream_url,
-                protocol,
-                mime_type,
-                start_ms: 0,
-                record_to_cache,
-                crossfade_ms,
-            })
-            .map_err(|_| AudioError::WorkerDisconnected)
+        track: Box<PreparedTrack>,
+        fade: u32,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.tx.send(WorkerMsg::Play(track, fade, tx));
+        rx
     }
 
-    pub fn play_local_file(
-        &self,
-        path: PathBuf,
-        mime_type: String,
-        crossfade_ms: u32,
-    ) -> Result<(), AudioError> {
-        self.tx
-            .send(WorkerMsg::PlayLocalFile {
-                path,
-                mime_type,
-                crossfade_ms,
-            })
-            .map_err(|_| AudioError::WorkerDisconnected)
+    pub fn update_http(&self, http: reqwest::Client) {
+        let _ = self.tx.send(WorkerMsg::Http(http));
     }
 
     pub fn set_output_device(&self, device_name: Option<String>) {

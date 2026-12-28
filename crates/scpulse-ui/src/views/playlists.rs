@@ -50,8 +50,10 @@ pub(super) fn build_playlists_view(app: &ScPulseUi) -> Element<'_, Message> {
             let item = row![
                 cover,
                 column![
-                    text(&pl.title).size(14).color(theme::TEXT_PRIMARY),
-                    text(format!("{} • {} треков", pl.author, pl.track_count))
+                    super::metadata_text(&pl.title)
+                        .size(14)
+                        .color(theme::TEXT_PRIMARY),
+                    super::metadata_text(format!("{} • {} треков", pl.author, pl.track_count))
                         .size(12)
                         .color(theme::TEXT_MUTED),
                 ]

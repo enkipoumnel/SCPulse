@@ -30,10 +30,17 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
             row![
-                button(text("Войти через браузер").size(13))
-                    .on_press(Message::LoginWithWebView)
-                    .padding([8, 16])
-                    .style(theme::hero_cta_button),
+                button(
+                    text(if app.username.is_some() {
+                        "Восстановить вход"
+                    } else {
+                        "Войти в SoundCloud"
+                    })
+                    .size(13)
+                )
+                .on_press(Message::LoginWithWebView)
+                .padding([8, 16])
+                .style(theme::hero_cta_button),
                 button(
                     text(if app.is_syncing {
                         "Синхронизация…"
@@ -62,6 +69,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 }),
             ]
             .spacing(8),
+            text("При запуске библиотека обновляется из SoundCloud. Изменения в избранном сохраняются только в SCPulse.").size(12).color(theme::TEXT_SECONDARY),
             row![
                 text_input(
                     "Или вставьте oauth_token вручную...",
@@ -105,6 +113,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
             text("Оставьте пустым для системного прокси или укажите адрес, например http://127.0.0.1:7897.")
                 .size(12)
                 .color(theme::TEXT_MUTED),
+            text("При запуске библиотека обновляется из SoundCloud. Изменения в избранном сохраняются только в SCPulse.").size(12).color(theme::TEXT_SECONDARY),
             row![
                 text_input("http://127.0.0.1:7897 или пусто", &app.proxy_input)
                     .on_input(Message::ProxyInputChanged)
@@ -159,7 +168,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
                 .style(theme::accent_toggler),
             corner_row,
             toggler(app.config.discord_rpc_enabled)
-                .label("Discord Rich Presence (Linux + Windows, требуется перезапуск)")
+                .label("Discord Rich Presence (Linux + Windows)")
                 .on_toggle(Message::ToggleDiscordRpc)
                 .style(theme::accent_toggler),
             toggler(app.config.autostart_minimized)
@@ -169,7 +178,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
             text("Внутри окна: Ctrl+F (Поиск) • Ctrl+Space (Пауза) • Ctrl+←/→ (Перемотка ±5с) • Esc (Свернуть)")
                 .size(12)
                 .color(theme::TEXT_SECONDARY),
-            text("Глобальные хоткеи (Windows): Ctrl+Alt+Space (Пауза) • Ctrl+Alt+←/→ (Треки) • Ctrl+Alt+↑/↓ (Громкость) • Ctrl+Alt+L (Лайк)")
+            text("Глобальные хоткеи (Windows): Ctrl+Alt+Space (Пауза) • Ctrl+Alt+←/→ (Треки) • Ctrl+Alt+↑/↓ (Громкость) • Ctrl+Alt+L (Лайк) • Ctrl+Alt+M (10% / вернуть)")
                 .size(12)
                 .color(theme::TEXT_MUTED),
         ]
@@ -245,7 +254,9 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
     }
 
     let crossfade_row = row![
-        text("Кроссфейд между треками:").size(13).color(theme::TEXT_MUTED),
+        text("Кроссфейд между треками:")
+            .size(13)
+            .color(theme::TEXT_MUTED),
         crossfade_btn("Выкл", 0, app.config.crossfade_secs),
         crossfade_btn("1 с", 1, app.config.crossfade_secs),
         crossfade_btn("2 с", 2, app.config.crossfade_secs),
@@ -326,6 +337,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
             column![
                 text("Настройки").size(20).color(theme::TEXT_PRIMARY),
                 account_card,
+                super::extras::settings(app),
                 audio_device_card,
                 cache_card,
                 proxy_card,
@@ -349,11 +361,7 @@ pub(super) fn build_settings_view(app: &ScPulseUi) -> Element<'_, Message> {
     )
 }
 
-pub(super) fn crossfade_btn<'a>(
-    label: &'a str,
-    target: u8,
-    current: u8,
-) -> Element<'a, Message> {
+pub(super) fn crossfade_btn<'a>(label: &'a str, target: u8, current: u8) -> Element<'a, Message> {
     button(text(label).size(12))
         .on_press(Message::SetCrossfadeSecs(target))
         .padding([5, 10])

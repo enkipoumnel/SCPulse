@@ -1,4 +1,6 @@
+mod effects;
 use crate::theme;
+pub use effects::{ambient_fullscreen_bg, snow_overlay};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{self, Widget};
@@ -153,37 +155,42 @@ fn svg_handle(kind: IconKind) -> svg::Handle {
     }
 }
 
-/// Crisp lavender soundwave equalizer logo built from native rounded quads.
+/// Lime soundwave equalizer logo built from native rounded quads.
 /// Gently animates when audio is playing!
 pub fn brand_logo<'a, M: 'a>(is_playing: bool, phase: f32) -> Element<'a, M> {
-    let base_heights = [7.0f32, 13.0, 20.0, 14.0, 22.0, 12.0, 7.0];
-    let mut bars = row![].spacing(2.5).align_y(Alignment::Center);
-    for (i, base_h) in base_heights.into_iter().enumerate() {
-        let h = if is_playing {
-            let wave = ((phase + i as f32 * 0.85).sin() * 0.5 + 0.5) * 8.0 - 4.0;
-            (base_h + wave).clamp(5.0, 23.0)
-        } else {
-            base_h
-        };
-        let color = if i % 2 == 0 {
-            theme::ACCENT
-        } else {
-            theme::ACCENT_BRIGHT
-        };
-        bars = bars.push(
-            container(horizontal_space())
-                .width(Length::Fixed(3.0))
-                .height(Length::Fixed(h))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(color)),
-                    border: Border {
-                        radius: 999.0.into(),
-                        ..Default::default()
-                    },
+    let capsule = |h: f32, color: Color| {
+        container(horizontal_space())
+            .width(4)
+            .height(h)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border {
+                    radius: 999.0.into(),
                     ..Default::default()
-                }),
-        );
+                },
+                ..Default::default()
+            })
+    };
+    let mut bars = row![].spacing(2).align_y(Alignment::Center);
+    for (i, base) in [9., 16., 23., 14.].into_iter().enumerate() {
+        let wave = if is_playing {
+            (phase + i as f32 * 0.85).sin() * 4.
+        } else {
+            0.
+        };
+        bars = bars.push(capsule(
+            (base + wave).clamp(5., 24.),
+            theme::colors().accent,
+        ));
     }
+    let bars = bars.push(
+        iced::widget::column![
+            capsule(4., theme::ORANGE),
+            capsule(7., theme::colors().accent),
+            iced::widget::vertical_space().height(4)
+        ]
+        .spacing(2),
+    );
     container(bars)
         .height(Length::Fixed(24.0))
         .align_y(Alignment::Center)
@@ -221,9 +228,9 @@ pub fn track_cover<'a, M: 'a>(
             .style(move |_| container::Style {
                 border: Border {
                     color: if is_large {
-                        theme::BORDER_CARD
+                        theme::colors().border_card
                     } else {
-                        theme::BORDER_SUBTLE
+                        theme::colors().border_subtle
                     },
                     width: 1.0,
                     radius: 0.0.into(),
@@ -370,8 +377,8 @@ struct WaveformWidget<'a, M> {
 
 impl<'a, M> WaveformWidget<'a, M> {
     fn bar_span(&self, bounds: Rectangle) -> (usize, f32, f32, f32, f32) {
-        let bar_w = 2.5f32;
-        let gap = 2.0f32;
+        let bar_w = 1.8f32;
+        let gap = 1.6f32;
         let step = bar_w + gap;
         let max_fit = ((bounds.width + gap) / step).floor().max(1.0) as usize;
         let draw_n = self.bar_count.min(max_fit);
@@ -426,7 +433,8 @@ where
         let state = tree.state.downcast_mut::<DragState>();
         let (_, _, _, total_w, start_x) = self.bar_span(bounds);
 
-        let ratio_for = |pos_x: f32| -> f32 { ((pos_x - start_x) / total_w.max(1.0)).clamp(0.0, 1.0) };
+        let ratio_for =
+            |pos_x: f32| -> f32 { ((pos_x - start_x) / total_w.max(1.0)).clamp(0.0, 1.0) };
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -502,11 +510,12 @@ where
             .wrapping_add(1442695040888963407);
 
         let unplayed_color = if self.is_active {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.22)
+            iced::color!(0x414248)
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+            iced::color!(0x505157)
         };
 
+        let accent_base = self.accent.unwrap_or_else(|| theme::colors().accent);
         for i in 0..draw_n {
             let mut amp = if let Some(samples) = self.real_samples.filter(|s| !s.is_empty()) {
                 let idx = (i * samples.len()) / draw_n;
@@ -532,28 +541,18 @@ where
             let x = start_x + (i as f32) * step;
             let y = bounds.y + (bounds.height - bar_h) * 0.5;
 
-            let accent_base = self.accent.unwrap_or(theme::ACCENT);
-            let accent_bright = Color::from_rgb(
-                (accent_base.r + (1.0 - accent_base.r) * 0.25).clamp(0.0, 1.0),
-                (accent_base.g + (1.0 - accent_base.g) * 0.25).clamp(0.0, 1.0),
-                (accent_base.b + (1.0 - accent_base.b) * 0.25).clamp(0.0, 1.0),
-            );
-            let accent_soft = Color::from_rgb(
-                (accent_base.r + (1.0 - accent_base.r) * 0.50).clamp(0.0, 1.0),
-                (accent_base.g + (1.0 - accent_base.g) * 0.50).clamp(0.0, 1.0),
-                (accent_base.b + (1.0 - accent_base.b) * 0.50).clamp(0.0, 1.0),
-            );
-
-            let color = if self.is_active && i <= played_cutoff {
-                if i == played_cutoff {
-                    accent_soft
-                } else if i % 3 == 0 {
-                    accent_bright
-                } else {
-                    accent_base
-                }
+            let cursor = self.is_active && i == played_cutoff;
+            let color = if cursor {
+                theme::ORANGE
+            } else if i < played_cutoff {
+                accent_base
             } else {
                 unplayed_color
+            };
+            let (y, bar_h) = if cursor {
+                (bounds.y, bounds.height)
+            } else {
+                (y, bar_h)
             };
 
             let bar_rect = Rectangle {
@@ -578,202 +577,6 @@ where
                 Background::Color(color),
             );
         }
-    }
-}
-
-/// Custom SoundCloud-style linear seek bar with exact 1:1 pointer mapping and native hand/finger
-/// cursor (`mouse::Interaction::Pointer`) instead of iced's crosshair/grab slider cursor.
-pub fn seek_bar<'a, M: Clone + 'a>(
-    value: f32,
-    max_val: f32,
-    on_drag: fn(f32) -> M,
-    on_commit: M,
-) -> Element<'a, M> {
-    Element::new(SeekBarWidget {
-        value: value.clamp(0.0, max_val.max(1.0)),
-        max_val: max_val.max(1.0),
-        on_drag,
-        on_commit,
-    })
-}
-
-struct SeekBarWidget<M> {
-    value: f32,
-    max_val: f32,
-    on_drag: fn(f32) -> M,
-    on_commit: M,
-}
-
-impl<Message: Clone, Theme, Renderer> Widget<Message, Theme, Renderer> for SeekBarWidget<Message>
-where
-    Renderer: iced::advanced::Renderer,
-{
-    fn tag(&self) -> widget::tree::Tag {
-        widget::tree::Tag::of::<DragState>()
-    }
-
-    fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(DragState::default())
-    }
-
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(22.0))
-    }
-
-    fn layout(
-        &self,
-        _tree: &mut widget::Tree,
-        _renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let size = limits.resolve(Length::Fill, Length::Fixed(22.0), Size::ZERO);
-        layout::Node::new(size)
-    }
-
-    fn on_event(
-        &mut self,
-        tree: &mut widget::Tree,
-        event: Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
-    ) -> event::Status {
-        let bounds = layout.bounds();
-        let state = tree.state.downcast_mut::<DragState>();
-        let pad = 6.0f32;
-        let track_w = (bounds.width - pad * 2.0).max(1.0);
-        let ratio_for = |abs_x: f32| -> f32 { ((abs_x - (bounds.x + pad)) / track_w).clamp(0.0, 1.0) };
-
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(pos) = cursor.position_in(bounds) {
-                    state.dragging = true;
-                    shell.publish((self.on_drag)(ratio_for(bounds.x + pos.x) * self.max_val));
-                    return event::Status::Captured;
-                }
-            }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if state.dragging {
-                    if let Some(pos) = cursor.position() {
-                        shell.publish((self.on_drag)(ratio_for(pos.x) * self.max_val));
-                        return event::Status::Captured;
-                    }
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
-                shell.publish(self.on_commit.clone());
-                return event::Status::Captured;
-            }
-            _ => {}
-        }
-        event::Status::Ignored
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &widget::Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-        _renderer: &Renderer,
-    ) -> mouse::Interaction {
-        let state = tree.state.downcast_ref::<DragState>();
-        if state.dragging || cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
-    }
-
-    fn draw(
-        &self,
-        tree: &widget::Tree,
-        renderer: &mut Renderer,
-        _theme: &Theme,
-        _style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        if bounds.width < 8.0 || !bounds.intersects(viewport) {
-            return;
-        }
-        let state = tree.state.downcast_ref::<DragState>();
-        let is_hot = state.dragging || cursor.is_over(bounds);
-
-        let pad = 6.0f32;
-        let track_x = bounds.x + pad;
-        let track_w = (bounds.width - pad * 2.0).max(1.0);
-        let track_h = if is_hot { 5.0 } else { 4.0 };
-        let track_y = bounds.y + (bounds.height - track_h) * 0.5;
-        let ratio = (self.value / self.max_val).clamp(0.0, 1.0);
-        let fill_w = track_w * ratio;
-
-        renderer.fill_quad(
-            Quad {
-                bounds: Rectangle {
-                    x: track_x,
-                    y: track_y,
-                    width: track_w,
-                    height: track_h,
-                },
-                border: Border {
-                    radius: 3.0.into(),
-                    ..Default::default()
-                },
-                ..Quad::default()
-            },
-            Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16)),
-        );
-
-        if fill_w > 0.5 {
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle {
-                        x: track_x,
-                        y: track_y,
-                        width: fill_w,
-                        height: track_h,
-                    },
-                    border: Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Quad::default()
-                },
-                Background::Color(if is_hot {
-                    theme::ACCENT_BRIGHT
-                } else {
-                    theme::ACCENT
-                }),
-            );
-        }
-
-        let thumb_d = if is_hot { 13.0 } else { 11.0 };
-        let thumb_x = track_x + fill_w - thumb_d * 0.5;
-        let thumb_y = bounds.y + (bounds.height - thumb_d) * 0.5;
-        renderer.fill_quad(
-            Quad {
-                bounds: Rectangle {
-                    x: thumb_x,
-                    y: thumb_y,
-                    width: thumb_d,
-                    height: thumb_d,
-                },
-                border: Border {
-                    color: theme::ACCENT_BRIGHT,
-                    width: 2.0,
-                    radius: 999.0.into(),
-                },
-                ..Quad::default()
-            },
-            Background::Color(theme::ACCENT_SOFT),
-        );
     }
 }
 
@@ -919,294 +722,8 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for SmoothScrollA
         renderer: &iced::Renderer,
         translation: iced::Vector,
     ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        self.content.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            translation,
-        )
-    }
-}
-
-/// Minimalist Apple-Music-style living ambient motion over the blurred cover in Fullscreen view.
-/// Zero distracting particles or rings — just a smooth, gently shifting dual-tone gradient wash.
-pub fn ambient_fullscreen_bg<'a, Message: 'a>(
-    time: f64,
-    bass_energy: f32,
-    is_playing: bool,
-    accent: Option<Color>,
-    has_blurred_bg: bool,
-) -> Element<'a, Message> {
-    Element::new(AmbientFullscreenBg {
-        time,
-        bass_energy: bass_energy.clamp(0.0, 1.0),
-        is_playing,
-        accent,
-        has_blurred_bg,
-    })
-}
-
-struct AmbientFullscreenBg {
-    time: f64,
-    bass_energy: f32,
-    is_playing: bool,
-    accent: Option<Color>,
-    has_blurred_bg: bool,
-}
-
-#[inline]
-fn sand_hash(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
-
-#[inline]
-fn sand_unit(seed: u64) -> f32 {
-    ((sand_hash(seed) >> 40) as f32) / ((1u32 << 24) as f32)
-}
-
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for AmbientFullscreenBg {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
-    }
-
-    fn layout(
-        &self,
-        _tree: &mut widget::Tree,
-        _renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        layout::Node::new(limits.max())
-    }
-
-    fn draw(
-        &self,
-        _tree: &widget::Tree,
-        renderer: &mut iced::Renderer,
-        _theme: &iced::Theme,
-        _style: &renderer::Style,
-        layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-    ) {
-        use iced::advanced::Renderer as _;
-
-        let bounds = layout.bounds();
-        if bounds.width < 16.0 || bounds.height < 16.0 {
-            return;
-        }
-
-        let accent_c = self.accent.unwrap_or(theme::ACCENT);
-        let (ar, ag, ab) = (accent_c.r, accent_c.g, accent_c.b);
-        let (sr, sg, sb) = shift_hue_rgb(ar, ag, ab, 36.0);
-        let t = self.time as f32;
-        let energy = if self.is_playing { 1.0 } else { 0.45 };
-        let soft_bass = self.bass_energy * 0.08 * energy;
-
-        // Smoothly rotating dual-tone linear gradient wash so the blurred cover feels subtly alive
-        // without any distinct shapes, dots, or rings.
-        let angle = iced::Radians(t * 0.22);
-        let base_a = if self.has_blurred_bg { 0.48 } else { 0.96 };
-        let wash_a = if self.has_blurred_bg {
-            (0.24 + soft_bass + 0.04 * (t * 0.45).sin()).clamp(0.16, 0.38)
-        } else {
-            0.32
-        };
-
-        let grad = iced::gradient::Linear::new(angle)
-            .add_stop(0.0, Color::from_rgba(ar * 0.28, ag * 0.28, ab * 0.28, base_a))
-            .add_stop(
-                0.5,
-                Color::from_rgba(
-                    7.0 / 255.0 + sr * 0.14,
-                    6.0 / 255.0 + sg * 0.14,
-                    11.0 / 255.0 + sb * 0.14,
-                    (base_a - wash_a * 0.35).clamp(0.28, 0.96),
-                ),
-            )
-            .add_stop(1.0, Color::from_rgba(sr * 0.26, sg * 0.26, sb * 0.26, base_a));
-
-        renderer.fill_quad(
-            Quad {
-                bounds,
-                border: Border {
-                    color: Color::from_rgba(
-                        ar,
-                        ag,
-                        ab,
-                        (0.24 + soft_bass * 1.4).clamp(0.20, 0.42),
-                    ),
-                    width: 1.0,
-                    radius: 16.0.into(),
-                },
-                ..Quad::default()
-            },
-            Background::Gradient(iced::Gradient::Linear(grad)),
-        );
-    }
-}
-/// Shifts an RGB color's hue by `deg` degrees while preserving saturation & luminance,
-/// giving every track cover an automatic dual-tone cinematic accent pair.
-fn shift_hue_rgb(r: f32, g: f32, b: f32, deg: f32) -> (f32, f32, f32) {
-    let max_c = r.max(g).max(b);
-    let min_c = r.min(g).min(b);
-    let delta = max_c - min_c;
-    let l = (max_c + min_c) * 0.5;
-    if delta < 1e-4 {
-        return (r, g, b);
-    }
-    let s = delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4);
-    let mut h = if (max_c - r).abs() < 1e-5 {
-        60.0 * (((g - b) / delta).rem_euclid(6.0))
-    } else if (max_c - g).abs() < 1e-5 {
-        60.0 * (((b - r) / delta) + 2.0)
-    } else {
-        60.0 * (((r - g) / delta) + 4.0)
-    };
-    h = (h + deg).rem_euclid(360.0);
-
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = l - c * 0.5;
-    let (r1, g1, b1) = match h {
-        h if h < 60.0 => (c, x, 0.0),
-        h if h < 120.0 => (x, c, 0.0),
-        h if h < 180.0 => (0.0, c, x),
-        h if h < 240.0 => (0.0, x, c),
-        h if h < 300.0 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    (
-        (r1 + m).clamp(0.0, 1.0),
-        (g1 + m).clamp(0.0, 1.0),
-        (b1 + m).clamp(0.0, 1.0),
-    )
-}
-
-/// Mouse-transparent falling snow overlay for Winter Mode (batched native quads, 0 allocations).
-pub fn snow_overlay<'a, Message: 'a>(time: f64) -> Element<'a, Message> {
-    Element::new(SnowOverlay { time })
-}
-
-struct SnowOverlay {
-    time: f64,
-}
-
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SnowOverlay {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
-    }
-
-    fn layout(
-        &self,
-        _tree: &mut widget::Tree,
-        _renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        layout::Node::new(limits.max())
-    }
-
-    fn draw(
-        &self,
-        _tree: &widget::Tree,
-        renderer: &mut iced::Renderer,
-        _theme: &iced::Theme,
-        _style: &renderer::Style,
-        layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-    ) {
-        use iced::advanced::Renderer as _;
-
-        let bounds = layout.bounds();
-        if bounds.width < 16.0 || bounds.height < 16.0 {
-            return;
-        }
-
-        let t = self.time as f32;
-        // Subtle frosty ice-blue vignette bar along top edge
-        renderer.fill_quad(
-            Quad {
-                bounds: Rectangle {
-                    x: bounds.x,
-                    y: bounds.y,
-                    width: bounds.width,
-                    height: 3.0,
-                },
-                ..Quad::default()
-            },
-            Background::Color(Color::from_rgba(147.0 / 255.0, 197.0 / 255.0, 1.0, 0.35)),
-        );
-
-        let snow_colors: [(f32, f32, f32); 4] = [
-            (186.0 / 255.0, 230.0 / 255.0, 1.0), // frosty sky-ice
-            (224.0 / 255.0, 242.0 / 255.0, 1.0), // pale winter blue
-            (237.0 / 255.0, 233.0 / 255.0, 1.0), // soft lavender snow
-            (1.0, 1.0, 1.0),                     // pure snow white
-        ];
-
-        const FLAKES: usize = 115;
-        for i in 0..FLAKES {
-            let base = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x517c_c1b7_2722_0a95;
-            let u0 = sand_unit(base ^ 1);
-            let u1 = sand_unit(base ^ 2);
-            let u2 = sand_unit(base ^ 3);
-            let u3 = sand_unit(base ^ 4);
-
-            let layer = i % 3;
-            let fall_speed = match layer {
-                0 => 0.028 + u1 * 0.018,
-                1 => 0.048 + u1 * 0.024,
-                _ => 0.072 + u1 * 0.032,
-            };
-            let wind_speed = match layer {
-                0 => 0.006,
-                1 => 0.012,
-                _ => 0.018,
-            };
-
-            let y_norm = (u1 as f64 + self.time * fall_speed as f64).rem_euclid(1.0) as f32;
-            let sway = (t * (0.8 + u2 * 1.1) + u0 * std::f32::consts::TAU).sin()
-                * (0.012 + (layer as f32) * 0.008);
-            let x_norm =
-                (u0 as f64 + self.time * wind_speed + sway as f64).rem_euclid(1.0) as f32;
-
-            let size = match layer {
-                0 => 2.0 + u3 * 1.0,
-                1 => 3.0 + u3 * 1.4,
-                _ => 4.2 + u3 * 2.0,
-            };
-
-            let px = bounds.x + x_norm * (bounds.width - size);
-            let py = bounds.y + y_norm * (bounds.height - size);
-
-            let v_fade = (y_norm * 14.0).min(1.0).min(((1.0 - y_norm) * 14.0).min(1.0));
-            let base_alpha = match layer {
-                0 => 0.28,
-                1 => 0.48,
-                _ => 0.72,
-            };
-            let alpha = (base_alpha * v_fade).clamp(0.02, 0.85);
-            let (r, g, b) = snow_colors[i % snow_colors.len()];
-
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle {
-                        x: px,
-                        y: py,
-                        width: size,
-                        height: size,
-                    },
-                    border: Border {
-                        radius: (size * 0.5).into(),
-                        ..Default::default()
-                    },
-                    ..Quad::default()
-                },
-                Background::Color(Color::from_rgba(r, g, b, alpha)),
-            );
-        }
+        self.content
+            .as_widget_mut()
+            .overlay(&mut tree.children[0], layout, renderer, translation)
     }
 }

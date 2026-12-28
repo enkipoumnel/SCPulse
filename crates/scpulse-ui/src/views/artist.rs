@@ -51,21 +51,16 @@ fn format_followers_ru(n: u64) -> String {
 
 pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
     if app.artist_loading {
-        let name = app
-            .artist_loading_name
-            .as_deref()
-            .unwrap_or("артиста");
+        let name = app.artist_loading_name.as_deref().unwrap_or("артиста");
         return column![
-            row![
-                button(text("← Назад").size(12))
-                    .on_press(Message::ArtistBack)
-                    .padding([6, 14])
-                    .style(theme::pill_subtle_button),
-            ],
+            row![button(text("← Назад").size(12))
+                .on_press(Message::ArtistBack)
+                .padding([6, 14])
+                .style(theme::pill_subtle_button),],
             container(
                 column![
                     vertical_space(),
-                    text(format!("Загружаем профиль {name}…"))
+                    super::metadata_text(format!("Загружаем профиль {name}…"))
                         .size(16)
                         .color(theme::TEXT_SECONDARY),
                     text("Получаем популярные треки и статистику SoundCloud")
@@ -142,7 +137,7 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
     let stats_line = stats_parts.join("  •  ");
 
     let hero_info = column![
-        text(truncate_str(&profile.username, 34))
+        super::metadata_text(truncate_str(&profile.username, 34))
             .size(38)
             .font(BOLD_FONT)
             .color(theme::TEXT_PRIMARY),
@@ -173,8 +168,7 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
     // Action row (big circular Play, mini top track cover, Shuffle, Open on SoundCloud)
     let is_playing_this_artist = app.snapshot.status == PlaybackStatus::Playing
         && app.snapshot.current_track.as_ref().is_some_and(|cur| {
-            cur.artist_id == Some(profile.id)
-                || cur.artist.eq_ignore_ascii_case(&profile.username)
+            cur.artist_id == Some(profile.id) || cur.artist.eq_ignore_ascii_case(&profile.username)
         });
 
     let big_play_btn = tip(
@@ -209,9 +203,7 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
         },
     );
 
-    let mut action_row = row![big_play_btn]
-        .spacing(14)
-        .align_y(Alignment::Center);
+    let mut action_row = row![big_play_btn].spacing(14).align_y(Alignment::Center);
 
     if let Some(first_track) = profile
         .popular_tracks
@@ -228,10 +220,14 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
     }
 
     action_row = action_row.push(tip(
-        button(widgets::icon(IconKind::Shuffle, 17.0, theme::TEXT_SECONDARY))
-            .on_press(Message::ShuffleArtistTracks)
-            .padding(10)
-            .style(theme::ghost_icon_button(false)),
+        button(widgets::icon(
+            IconKind::Shuffle,
+            17.0,
+            theme::TEXT_SECONDARY,
+        ))
+        .on_press(Message::ShuffleArtistTracks)
+        .padding(10)
+        .style(theme::ghost_icon_button(false)),
         "Перемешать треки артиста",
     ));
 
@@ -285,7 +281,43 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
         .style(theme::pill_subtle_button),
     );
 
-    let mut sections = column![hero_banner, action_row]
+    let mut seeds = Vec::new();
+    for t in profile.popular_tracks.iter().chain(&profile.latest_tracks) {
+        if !seeds.contains(&t.id) {
+            seeds.push(t.id);
+        }
+        if seeds.len() == 5 {
+            break;
+        }
+    }
+    let related = row![
+        button(text("Похожие исполнители").size(12))
+            .on_press_maybe((!seeds.is_empty()).then_some(Message::Similar(
+                seeds,
+                Some((profile.id, profile.username.clone())),
+                format!("Как {}", super::truncate_str(&profile.username, 22))
+            )))
+            .padding([7, 12])
+            .style(theme::pill_subtle_button),
+        button(
+            text(
+                if app.prefs.blocks_artist(Some(profile.id), &profile.username) {
+                    "Снова рекомендовать"
+                } else {
+                    "Не рекомендовать артиста"
+                }
+            )
+            .size(12)
+        )
+        .on_press(Message::BlockArtist(
+            Some(profile.id),
+            profile.username.clone()
+        ))
+        .padding([7, 12])
+        .style(theme::pill_subtle_button)
+    ]
+    .spacing(8);
+    let mut sections = column![hero_banner, action_row, related]
         .spacing(18)
         .width(Length::Fill)
         .padding(Padding {
@@ -311,7 +343,12 @@ pub(super) fn build_artist_view(app: &ScPulseUi) -> Element<'_, Message> {
         .spacing(6)
         .width(Length::Fill);
 
-        for (idx, track) in profile.popular_tracks.iter().take(visible_count).enumerate() {
+        for (idx, track) in profile
+            .popular_tracks
+            .iter()
+            .take(visible_count)
+            .enumerate()
+        {
             let is_current = current_id == Some(track.id);
             pop_col = pop_col.push(build_artist_track_row(
                 app,
@@ -403,20 +440,16 @@ fn build_artist_track_row<'a>(
                 IconKind::Play
             },
             12.0,
-            theme::ACCENT_BRIGHT,
+            theme::colors().accent_bright,
         ))
         .width(Length::Fixed(26.0))
         .align_x(Alignment::Center)
         .into()
     } else {
-        container(
-            text(number.to_string())
-                .size(13)
-                .color(theme::TEXT_MUTED),
-        )
-        .width(Length::Fixed(26.0))
-        .align_x(Alignment::Center)
-        .into()
+        container(text(number.to_string()).size(13).color(theme::TEXT_MUTED))
+            .width(Length::Fixed(26.0))
+            .align_x(Alignment::Center)
+            .into()
     };
 
     let cover = widgets::track_cover(
@@ -428,14 +461,14 @@ fn build_artist_track_row<'a>(
     );
 
     let meta = column![
-        text(truncate_str(&track.title, 42))
+        super::metadata_text(truncate_str(&track.title, 42))
             .size(13)
             .color(if is_current {
-                theme::ACCENT_BRIGHT
+                theme::colors().accent_bright
             } else {
                 theme::TEXT_PRIMARY
             }),
-        text(truncate_str(&track.artist, 34))
+        super::metadata_text(truncate_str(&track.artist, 34))
             .size(11)
             .color(theme::TEXT_MUTED),
     ]
@@ -463,12 +496,12 @@ fn build_artist_track_row<'a>(
         },
         14.0,
         if track.liked {
-            theme::ACCENT
+            theme::colors().accent
         } else {
             theme::TEXT_MUTED
         },
     ))
-    .on_press(Message::ToggleLikeTrack(track.clone()))
+    .on_press_with(move || Message::ToggleLikeTrack(track.clone()))
     .padding(6)
     .style(theme::ghost_icon_button(track.liked));
 
@@ -489,7 +522,12 @@ fn build_artist_track_row<'a>(
         );
     }
 
-    r = r.push(duration).push(heart_btn);
+    r = r.push(duration).push(heart_btn).push(
+        button(text("•••").size(11))
+            .padding(5)
+            .on_press_with(move || Message::TrackMenu(Some(Box::new(track.clone()))))
+            .style(theme::ghost_icon_button(false)),
+    );
 
     button(r)
         .on_press(if is_current {

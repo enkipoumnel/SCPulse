@@ -3,8 +3,10 @@ pub mod credentials;
 pub mod db;
 pub mod events;
 pub mod icon;
+pub mod listening;
 pub mod lyrics;
 pub mod models;
+pub use listening::*;
 
 pub use config::{AppConfig, EqSettings, HotkeyConfig, OsdCorner};
 pub use credentials::CredentialStore;

@@ -1,46 +1,14 @@
 use super::truncate_str;
+use super::BOLD;
 use crate::theme;
 use crate::widgets::{self, IconKind};
 use crate::{ActiveTab, Message, ScPulseUi};
-use iced::font::{Font, Weight};
-use iced::gradient;
 use iced::widget::{
     button, column, container, horizontal_space, image, row, scrollable, stack, text,
     vertical_space,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians};
+use iced::{Alignment, Background, Border, Element, Length, Padding};
 use std::collections::HashMap;
-use std::sync::OnceLock;
-
-const BOLD_FONT: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
-
-fn cover_handle(idx: usize) -> image::Handle {
-    static HANDLES: OnceLock<[image::Handle; 16]> = OnceLock::new();
-    let arr = HANDLES.get_or_init(|| {
-        [
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_gaming.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_night.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_workout.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/mood_focus.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_phonk.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_hiphop.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_rusrap.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_hyperpop.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_edm.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_dnb.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_rock.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_lofi.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_synthwave.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_techno.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_rnb.jpg").as_slice()),
-            image::Handle::from_bytes(include_bytes!("../../assets/genres/genre_ambient.jpg").as_slice()),
-        ]
-    });
-    arr[idx % arr.len()].clone()
-}
 
 struct GenreMix {
     title: &'static str,
@@ -51,26 +19,26 @@ struct GenreMix {
 
 const MOOD_MIXES: &[GenreMix] = &[
     GenreMix {
-        title: "Для каток",
-        subtitle: "Phonk, Trap, Bass — буст на ФПС",
+        title: "Для игры",
+        subtitle: "Фонк и трэп",
         query: "drift phonk",
         cover_idx: 0,
     },
     GenreMix {
-        title: "Ночной вайб",
-        subtitle: "Атмосферный клауд-рэп и чилл",
+        title: "После полуночи",
+        subtitle: "Клауд-рэп и чилл",
         query: "night chill",
         cover_idx: 1,
     },
     GenreMix {
-        title: "Энергия и зал",
-        subtitle: "Hardstyle, агрессивный рэп, драйв",
+        title: "Тренировка",
+        subtitle: "Хардстайл и рэп",
         query: "hardstyle gym",
         cover_idx: 2,
     },
     GenreMix {
-        title: "Фокус и работа",
-        subtitle: "Lo-Fi, эмбиент и спокойный бит",
+        title: "В фокусе",
+        subtitle: "Lo-Fi и эмбиент",
         query: "lofi study",
         cover_idx: 3,
     },
@@ -79,43 +47,43 @@ const MOOD_MIXES: &[GenreMix] = &[
 const GENRE_MIXES: &[GenreMix] = &[
     GenreMix {
         title: "Phonk & Drift",
-        subtitle: "Brazilian, Memphis, Drift",
+        subtitle: "Brazilian · Memphis",
         query: "brazilian phonk",
         cover_idx: 4,
     },
     GenreMix {
         title: "Hip-Hop & Trap",
-        subtitle: "Свежий трэп и хип-хоп",
+        subtitle: "Трэп и хип-хоп",
         query: "trap",
         cover_idx: 5,
     },
     GenreMix {
         title: "Русский рэп",
-        subtitle: "Новинки и хиты сцены",
+        subtitle: "Новинки сцены",
         query: "русский рэп",
         cover_idx: 6,
     },
     GenreMix {
         title: "Hyperpop & Glitch",
-        subtitle: "Hyperpop, Sigilkore, Digicore",
+        subtitle: "Sigilkore · Digicore",
         query: "hyperpop",
         cover_idx: 7,
     },
     GenreMix {
         title: "Electronic & EDM",
-        subtitle: "House, Bass, Club",
+        subtitle: "House · Bass · Club",
         query: "bass house",
         cover_idx: 8,
     },
     GenreMix {
         title: "Drum & Bass",
-        subtitle: "Liquid, Neurofunk, Jump Up",
+        subtitle: "Liquid · Neurofunk",
         query: "drum and bass",
         cover_idx: 9,
     },
     GenreMix {
         title: "Rock & Post-Punk",
-        subtitle: "Пост-панк, инди, альт-рок",
+        subtitle: "Инди и альт-рок",
         query: "post punk",
         cover_idx: 10,
     },
@@ -127,199 +95,426 @@ const GENRE_MIXES: &[GenreMix] = &[
     },
     GenreMix {
         title: "Synthwave & Retro",
-        subtitle: "Неон 80-х и Darksynth",
+        subtitle: "Ретро и дарксинт",
         query: "synthwave",
         cover_idx: 12,
     },
     GenreMix {
         title: "Techno & Hardstyle",
-        subtitle: "Рейв, Rawstyle, Hard Techno",
+        subtitle: "Рейв и хард-техно",
         query: "hard techno",
         cover_idx: 13,
     },
     GenreMix {
         title: "Dark R&B & Soul",
-        subtitle: "Мягкий вокал и ночной грув",
+        subtitle: "Вокал и грув",
         query: "dark rnb",
         cover_idx: 14,
     },
     GenreMix {
         title: "Ambient & OST",
-        subtitle: "Космос, саундтреки, релакс",
+        subtitle: "Саундтреки",
         query: "ambient",
         cover_idx: 15,
     },
 ];
 
-pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
-    let top_row = row![
-        button(text("← Главная").size(12))
-            .on_press(Message::SelectTab(ActiveTab::Home))
-            .padding([6, 14])
-            .style(theme::pill_subtle_button),
-        column![
-            text("Для вас")
-                .size(22)
-                .font(BOLD_FONT)
-                .color(theme::TEXT_PRIMARY),
-            text("Персональные волны, подборки по настроению и жанровые плейлисты SoundCloud")
-                .size(12)
-                .color(theme::TEXT_MUTED),
-        ]
-        .spacing(2),
-        horizontal_space(),
-    ]
-    .spacing(14)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+pub(crate) fn mix_queries() -> impl Iterator<Item = &'static str> {
+    MOOD_MIXES.iter().chain(GENRE_MIXES).map(|mix| mix.query)
+}
 
-    // Quick personal specials: Моя волна + Забытые хиты + Микс дня
-    let wave_sample = app
+fn backdrop(cover: Option<image::Handle>) -> Element<'static, Message> {
+    let scrim = container(horizontal_space())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| {
+            let shade = iced::gradient::Linear::new(iced::Radians(1.35))
+                .add_stop(0., iced::Color::from_rgba(0.035, 0.038, 0.045, 0.91))
+                .add_stop(0.51, iced::Color::from_rgba(0.035, 0.038, 0.045, 0.59))
+                .add_stop(1., iced::Color::from_rgba(0.035, 0.038, 0.045, 0.16));
+            container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(shade))),
+                ..Default::default()
+            }
+        });
+    if let Some(cover) = cover {
+        stack![
+            image(cover)
+                // Keep the blurred background inside the scroll viewport, as on Home.
+                .content_fit(iced::ContentFit::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            scrim
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        scrim.into()
+    }
+}
+
+fn section(title: &'static str, count: usize) -> Element<'static, Message> {
+    row![
+        text(title).font(BOLD).size(17),
+        container(text(count.to_string()).size(11).color(theme::TEXT_MUTED))
+            .padding([2, 6])
+            .style(theme::card_box),
+        super::divider()
+    ]
+    .align_y(Alignment::Center)
+    .spacing(9)
+    .into()
+}
+
+fn card_style(theme: &iced::Theme, status: button::Status) -> button::Style {
+    let mut style = theme::card_interactive_button(theme, status);
+    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+        style.background = Some(theme::colors().bg_surface_elevated.into());
+        style.border.color = theme::colors().accent;
+    }
+    style.border.radius = 12.into();
+    style
+}
+
+fn play_disc(lime: bool) -> Element<'static, Message> {
+    container(widgets::icon(
+        IconKind::Play,
+        10.,
+        if lime {
+            theme::TEXT_ON_ACCENT
+        } else {
+            theme::TEXT_PRIMARY
+        },
+    ))
+    .center_x(26)
+    .center_y(26)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(if lime {
+            theme::colors().accent
+        } else {
+            theme::colors().bg_surface_active
+        })),
+        border: Border {
+            radius: 99.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn personal<'a>(
+    app: &'a ScPulseUi,
+    title: &'static str,
+    subtitle: &'static str,
+    track: Option<&scpulse_core::Track>,
+    action: Message,
+) -> Element<'a, Message> {
+    let thumb = widgets::track_cover(
+        track.map_or(0, |t| t.id),
+        track.and_then(|t| app.artwork_cache.get(&t.id)),
+        Length::Fixed(44.),
+        Length::Fixed(44.),
+        6.,
+    );
+    button(
+        row![
+            thumb,
+            column![
+                text(title).font(BOLD).size(14),
+                text(subtitle).size(11).color(theme::TEXT_MUTED)
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            play_disc(false)
+        ]
+        .align_y(Alignment::Center)
+        .spacing(10),
+    )
+    .width(Length::Fill)
+    .padding(10)
+    .style(card_style)
+    .on_press(action)
+    .into()
+}
+
+fn wave_card(app: &ScPulseUi) -> Element<'static, Message> {
+    let cover = app
         .wave_tracks
         .first()
-        .or_else(|| app.liked_tracks.first());
-    let forgotten_sample = app.liked_tracks.last();
-    let mix_sample = app
-        .liked_tracks
-        .get(app.liked_tracks.len() / 3)
-        .or_else(|| app.liked_tracks.first());
-
-    let specials = row![
-        special_action_card(
-            app,
-            IconKind::Stream,
-            "Моя волна",
-            "Бесконечный поток по твоим лайкам",
-            wave_sample,
-            0,
-            Message::StartMyWave(false),
-        ),
-        special_action_card(
-            app,
-            IconKind::History,
-            "Забытые хиты",
-            "Старые треки из твоего Избранного",
-            forgotten_sample,
-            2,
-            Message::PlayForgottenLikes,
-        ),
-        special_action_card(
-            app,
-            IconKind::Shuffle,
-            "Микс дня",
-            "Случайная подборка из твоих лайков",
-            mix_sample,
-            1,
-            Message::PlayMixCard(0),
-        ),
+        .or_else(|| crate::playable_tracks(&app.liked_tracks).find(|t| app.prefs.allows(t)))
+        .and_then(|t| app.artwork_cache.get(&t.id))
+        .and_then(super::home::preview_backdrop);
+    let background = backdrop(cover);
+    let label = row![
+        container(horizontal_space())
+            .width(7)
+            .height(7)
+            .style(|_| container::Style {
+                background: Some(theme::ORANGE.into()),
+                border: Border {
+                    radius: 9.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        text("SCPULSE RADIO")
+            .font(BOLD)
+            .size(10)
+            .color(theme::colors().accent)
     ]
-    .spacing(12)
-    .width(Length::Fill);
+    .spacing(6)
+    .align_y(Alignment::Center);
+    let body = column![
+        label,
+        text("Моя волна").size(26).font(BOLD),
+        text("По вашим лайкам")
+            .size(12)
+            .color(theme::TEXT_SECONDARY),
+        vertical_space(),
+        row![
+            play_disc(true),
+            text("Слушать")
+                .font(BOLD)
+                .size(12)
+                .color(theme::colors().accent)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(4)
+    .padding(16)
+    .height(Length::Fill);
+    button(stack![background, body])
+        .padding(1)
+        .height(138)
+        .width(Length::Fill)
+        .on_press(Message::StartMyWave(false))
+        .style(card_style)
+        .into()
+}
 
-    // Mood mixes section
-    let mood_cols = if app.window_width >= 1040.0 { 4 } else { 2 };
-    let mood_grid = build_mix_grid(MOOD_MIXES, mood_cols);
-    let moods_section = column![
-        text("Под настроение и занятия")
-            .size(17)
-            .font(BOLD_FONT)
-            .color(theme::TEXT_PRIMARY),
-        mood_grid,
+fn mix_card(app: &ScPulseUi, mix: &'static GenreMix) -> Element<'static, Message> {
+    let mood = mix.cover_idx < 4;
+    let artwork = backdrop(
+        app.mix_covers
+            .get(mix.query)
+            .map(|(_, handle)| handle.clone()),
+    );
+    let mut label = column![]
+        .spacing(4)
+        .height(Length::Fill)
+        .padding(if mood { 14 } else { 12 });
+    if mood {
+        label = label.push(play_disc(true)).push(vertical_space());
+    } else {
+        label = label.push(vertical_space());
+    }
+    label = label
+        .push(text(mix.title).font(BOLD).size(if mood { 16 } else { 14 }))
+        .push(text(mix.subtitle).size(11).color(theme::TEXT_SECONDARY));
+    if !mood {
+        label = label.push(vertical_space());
+    }
+    let action = Message::PlayGenreMix {
+        title: mix.title.into(),
+        query: mix.query.into(),
+    };
+    button(stack![artwork, label])
+        .padding(1)
+        .height(if mood { 126 } else { 86 })
+        .width(Length::Fill)
+        .style(card_style)
+        .on_press(action)
+        .into()
+}
+
+fn grid<'a>(items: Vec<Element<'a, Message>>, cols: usize) -> Element<'a, Message> {
+    let mut rows = column![].spacing(10);
+    let mut items = items.into_iter();
+    while items.len() > 0 {
+        let n = items.len().min(cols);
+        let mut line = row![].spacing(10);
+        for item in items.by_ref().take(n) {
+            line = line.push(item);
+        }
+        for _ in n..cols {
+            line = line.push(horizontal_space());
+        }
+        rows = rows.push(line.width(Length::Fill));
+    }
+    rows.width(Length::Fill).into()
+}
+
+pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
+    let width = app.window_width
+        - if app.window_width < 980. { 188. } else { 208. }
+        - if app.show_right_panel && app.window_width >= 1120. {
+            288.
+        } else {
+            0.
+        }
+        - 48.;
+    let header = row![
+        text("Для вас").size(26).font(BOLD),
+        horizontal_space(),
+        button(text("←  Главная").size(12))
+            .on_press(Message::SelectTab(ActiveTab::Home))
+            .padding([6, 12])
+            .style(theme::pill_subtle_button)
+    ]
+    .align_y(Alignment::Center);
+    let mut liked = crate::playable_tracks(&app.liked_tracks).filter(|t| app.prefs.allows(t));
+    let hits = liked.next_back();
+    let daily = crate::playable_tracks(&app.liked_tracks).find(|t| app.prefs.allows(t));
+    let shortcuts = column![
+        personal(
+            app,
+            "Микс дня",
+            "В случайном порядке",
+            daily,
+            Message::PlayMixCard(0)
+        ),
+        personal(
+            app,
+            "Забытые хиты",
+            "Из избранного",
+            hits,
+            Message::PlayForgottenLikes
+        )
     ]
     .spacing(10)
     .width(Length::Fill);
-
-    // 12 Genre playlists section
-    let genre_cols = if app.window_width >= 1220.0 {
+    let hero: Element<'_, Message> = if width >= 565. {
+        row![wave_card(app), shortcuts].spacing(12).into()
+    } else {
+        column![wave_card(app), shortcuts].spacing(10).into()
+    };
+    let moods = if width >= 1020. { 4 } else { 2 };
+    let genres = if width >= 960. {
         4
-    } else if app.window_width >= 900.0 {
+    } else if width >= 710. {
         3
     } else {
         2
     };
-    let genre_grid = build_mix_grid(GENRE_MIXES, genre_cols);
-    let genres_section = column![
-        text("Плейлисты по жанрам")
-            .size(17)
-            .font(BOLD_FONT)
-            .color(theme::TEXT_PRIMARY),
-        genre_grid,
-    ]
-    .spacing(10)
-    .width(Length::Fill);
-
-    let mut content = column![top_row, specials, moods_section, genres_section]
-        .spacing(22)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 6.0,
-            bottom: 20.0,
-            left: 0.0,
-        });
-
-    // Auto-discovered Top Artists from user's likes & listening history (deterministic order!)
-    let top_artists = compute_top_artists(app);
-    if !top_artists.is_empty() {
-        let mut artist_row = row![].spacing(10).width(Length::Fill);
-        for (artist_name, artist_id, track_count, sample_track_id, sample_permalink) in top_artists {
-            // Prefer real SoundCloud artist avatar if synced, else fallback to their track cover
-            let fav_avatar = artist_id
-                .and_then(|aid| app.artist_avatar_for(aid))
-                .or_else(|| {
-                    app.favorite_artists
-                        .iter()
-                        .find(|a| a.username.eq_ignore_ascii_case(&artist_name))
-                        .and_then(|a| app.artist_avatar_for(a.id))
-                });
-            let art_handle = fav_avatar.or_else(|| app.artwork_cache.get(&sample_track_id));
-
-            let thumb = widgets::track_cover(
-                sample_track_id,
-                art_handle,
-                Length::Fixed(54.0),
-                Length::Fixed(54.0),
-                27.0,
-            );
-            let card = button(
-                column![
-                    thumb,
-                    text(truncate_str(&artist_name, 16))
-                        .size(12)
-                        .font(BOLD_FONT)
-                        .color(theme::TEXT_PRIMARY),
-                    text(format!("{track_count} треков"))
-                        .size(10)
-                        .color(theme::TEXT_MUTED),
-                ]
-                .spacing(5)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .on_press(Message::OpenArtist {
-                artist_id,
-                artist_name,
-                track_permalink_url: Some(sample_permalink),
-            })
-            .padding(12)
-            .width(Length::FillPortion(1))
-            .style(theme::track_row_button(false));
-            artist_row = artist_row.push(card);
-        }
-
-        content = content.push(
-            column![
-                text("Твои частые артисты")
-                    .size(17)
-                    .font(BOLD_FONT)
-                    .color(theme::TEXT_PRIMARY),
-                artist_row,
-            ]
-            .spacing(10)
-            .width(Length::Fill),
+    let mixes = |data: &'static [GenreMix], cols: usize| {
+        grid(data.iter().map(|m| mix_card(app, m)).collect(), cols)
+    };
+    let mut eras = vec![];
+    for (name, query) in [
+        ("Хиты 90-х", "90s greatest hits"),
+        ("Нулевые", "2000s club hits"),
+        ("Вспомнить 2010-е", "2010s throwback hits"),
+        ("Ретро • диско", "80s disco classics"),
+    ] {
+        eras.push(
+            button(text(name).size(13))
+                .padding([12, 10])
+                .width(Length::Fill)
+                .style(theme::pill_subtle_button)
+                .on_press(Message::PlayGenreMix {
+                    title: name.into(),
+                    query: query.into(),
+                })
+                .into(),
         );
     }
-
+    let years = (2010..=scpulse_core::current_year())
+        .rev()
+        .map(|y| {
+            button(text(y.to_string()).size(12))
+                .padding(9)
+                .width(Length::Fill)
+                .style(theme::pill_subtle_button)
+                .on_press(Message::PlayGenreMix {
+                    title: format!("Хиты {y}"),
+                    query: format!("{y} top hits"),
+                })
+                .into()
+        })
+        .collect();
+    let mut content = column![
+        header,
+        hero,
+        column![
+            text("Машина времени").font(BOLD).size(18),
+            text("Тематические волны из поиска SoundCloud")
+                .size(12)
+                .color(theme::TEXT_MUTED),
+            grid(eras, moods),
+            grid(years, if width > 670. { 8 } else { 5 })
+        ]
+        .spacing(10),
+        column![
+            section("По настроению", MOOD_MIXES.len()),
+            mixes(MOOD_MIXES, moods)
+        ]
+        .spacing(12),
+        column![
+            section("Жанры", GENRE_MIXES.len()),
+            mixes(GENRE_MIXES, genres)
+        ]
+        .spacing(12)
+    ]
+    .spacing(20)
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 0.,
+        right: 6.,
+        bottom: 24.,
+        left: 0.,
+    });
+    let mut cards = Vec::new();
+    for (name, id, count, sample, url) in top_artists(app).iter().cloned() {
+        let handle = id
+            .and_then(|a| app.artist_avatar_for(a))
+            .or_else(|| {
+                app.favorite_artists
+                    .iter()
+                    .find(|a| a.username.eq_ignore_ascii_case(&name))
+                    .and_then(|a| app.artist_avatar_for(a.id))
+            })
+            .or_else(|| app.artwork_cache.get(&sample));
+        let cover =
+            widgets::track_cover(sample, handle, Length::Fixed(64.), Length::Fixed(64.), 8.);
+        let label = super::metadata_text(truncate_str(&name, 14))
+            .font(BOLD)
+            .size(12);
+        cards.push(
+            button(
+                column![
+                    cover,
+                    label,
+                    text(format!("В библиотеке · {count}"))
+                        .color(theme::TEXT_MUTED)
+                        .size(10)
+                ]
+                .spacing(6)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            )
+            .on_press(Message::OpenArtist {
+                artist_id: id,
+                artist_name: name,
+                track_permalink_url: Some(url),
+            })
+            .width(Length::Fill)
+            .padding(12)
+            .style(card_style)
+            .into(),
+        );
+    }
+    if !cards.is_empty() {
+        content = content.push(
+            column![
+                section("Часто слушаете", cards.len()),
+                grid(cards, if width >= 620. { 5 } else { 3 })
+            ]
+            .spacing(12),
+        );
+    }
     widgets::smooth_scroll_area(
         scrollable(content)
             .id(crate::main_scroll_id())
@@ -331,167 +526,16 @@ pub(super) fn build_for_you_hub_view(app: &ScPulseUi) -> Element<'_, Message> {
     )
 }
 
-fn special_action_card<'a>(
-    app: &'a ScPulseUi,
-    icon_kind: IconKind,
-    title: &'a str,
-    subtitle: &'a str,
-    sample_track: Option<&'a scpulse_core::Track>,
-    palette: u8,
-    msg: Message,
-) -> Element<'a, Message> {
-    let thumb = widgets::track_cover(
-        sample_track.map(|t| t.id).unwrap_or((palette as u64 + 1) * 29),
-        sample_track.and_then(|t| app.artwork_cache.get(&t.id)),
-        Length::Fixed(52.0),
-        Length::Fixed(52.0),
-        10.0,
-    );
-
-    let play_badge = container(widgets::icon(IconKind::Play, 12.0, theme::TEXT_PRIMARY))
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..Default::default()
-        });
-
-    let title_row = row![
-        widgets::icon(icon_kind, 14.0, theme::ACCENT_BRIGHT),
-        text(title)
-            .size(15)
-            .font(BOLD_FONT)
-            .color(theme::TEXT_PRIMARY),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-
-    let body = row![
-        thumb,
-        column![
-            title_row,
-            text(subtitle).size(11).color(theme::TEXT_SECONDARY),
-        ]
-        .spacing(4)
-        .width(Length::Fill),
-        play_badge,
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .padding(14)
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    button(body)
-        .on_press(msg)
-        .width(Length::FillPortion(1))
-        .height(Length::Fixed(86.0))
-        .padding(0)
-        .style(theme::mix_card_button(palette))
-        .into()
+pub(crate) type ArtistSummary = (String, Option<u64>, usize, u64, String);
+pub(crate) fn top_artists(app: &ScPulseUi) -> &[ArtistSummary] {
+    app.top_artists.get_or_init(|| compute_top_artists(app))
 }
-
-fn build_mix_grid(mixes: &'static [GenreMix], cols: usize) -> Element<'static, Message> {
-    let mut grid = column![].spacing(10).width(Length::Fill);
-    for chunk in mixes.chunks(cols) {
-        let mut r = row![].spacing(10).width(Length::Fill);
-        for mix in chunk {
-            let bg_photo = image(cover_handle(mix.cover_idx))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .content_fit(ContentFit::Fill);
-
-            let play_badge = container(widgets::icon(IconKind::Play, 10.0, theme::TEXT_PRIMARY))
-                .width(Length::Fixed(28.0))
-                .height(Length::Fixed(28.0))
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.30))),
-                    border: Border {
-                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.35),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    ..Default::default()
-                });
-
-            let overlay_fg = container(
-                column![
-                    vertical_space(),
-                    row![
-                        column![
-                            text(mix.title)
-                                .size(14)
-                                .font(BOLD_FONT)
-                                .color(Color::WHITE),
-                            text(mix.subtitle)
-                                .size(11)
-                                .color(Color::from_rgba(235.0 / 255.0, 228.0 / 255.0, 252.0 / 255.0, 0.88)),
-                        ]
-                        .spacing(2)
-                        .width(Length::Fill),
-                        play_badge,
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::End),
-                ]
-                .padding(12)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| {
-                let scrim = gradient::Linear::new(Radians(std::f32::consts::PI))
-                    .add_stop(0.0, Color::from_rgba(16.0 / 255.0, 10.0 / 255.0, 32.0 / 255.0, 0.18))
-                    .add_stop(0.55, Color::from_rgba(16.0 / 255.0, 10.0 / 255.0, 32.0 / 255.0, 0.56))
-                    .add_stop(1.0, Color::from_rgba(14.0 / 255.0, 9.0 / 255.0, 28.0 / 255.0, 0.90));
-                container::Style {
-                    background: Some(Background::Gradient(Gradient::Linear(scrim))),
-                    border: Border {
-                        color: Color::from_rgba(181.0 / 255.0, 137.0 / 255.0, 1.0, 0.24),
-                        width: 1.0,
-                        radius: 12.0.into(),
-                    },
-                    ..Default::default()
-                }
-            });
-
-            let card_visual = stack![bg_photo, overlay_fg]
-                .width(Length::Fill)
-                .height(Length::Fill);
-
-            r = r.push(
-                button(card_visual)
-                    .on_press(Message::PlayGenreMix {
-                        title: mix.title.to_string(),
-                        query: mix.query.to_string(),
-                    })
-                    .width(Length::FillPortion(1))
-                    .height(Length::Fixed(104.0))
-                    .padding(0)
-                    .style(theme::track_row_button(false)),
-            );
-        }
-        for _ in chunk.len()..cols {
-            r = r.push(horizontal_space().width(Length::FillPortion(1)));
-        }
-        grid = grid.push(r);
-    }
-    grid.into()
-}
-
-fn compute_top_artists(app: &ScPulseUi) -> Vec<(String, Option<u64>, usize, u64, String)> {
-    let mut counts: HashMap<String, (String, Option<u64>, usize, u64, String)> = HashMap::new();
+fn compute_top_artists(app: &ScPulseUi) -> Vec<ArtistSummary> {
+    let mut counts: HashMap<String, ArtistSummary> = HashMap::new();
     for track in app.liked_tracks.iter().chain(app.history_tracks.iter()) {
+        if !app.prefs.allows(track) {
+            continue;
+        }
         let key = track.artist.trim().to_lowercase();
         if key.is_empty() || key == "unknown artist" {
             continue;
@@ -522,4 +566,18 @@ fn compute_top_artists(app: &ScPulseUi) -> Vec<(String, Option<u64>, usize, u64,
     });
     list.truncate(5);
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_mixes_have_a_distinct_search() {
+        let mut queries = std::collections::HashSet::new();
+        for (i, mix) in MOOD_MIXES.iter().chain(GENRE_MIXES).enumerate() {
+            assert_eq!(mix.cover_idx, i);
+            assert!(!mix.query.is_empty() && queries.insert(mix.query));
+        }
+        assert_eq!(queries.len(), 16);
+    }
 }

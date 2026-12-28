@@ -187,7 +187,9 @@ impl SymphoniaStreamSource {
             src.skip_initial_ms(start_ms);
         } else {
             // Decode first packet immediately to lock in accurate sample_rate & channel count
-            let _ = src.decode_next_packet();
+            if !src.decode_next_packet() {
+                return Err(DecodeInitError::NoAudioTrack);
+            }
         }
         debug!(
             "Initialized Symphonia stream decoder: {} Hz, {} ch",
@@ -342,6 +344,17 @@ impl SymphoniaStreamSource {
         }
     }
 
+    pub(crate) fn attach_telemetry(
+        &mut self,
+        position: Arc<AtomicU64>,
+        finished: Arc<AtomicBool>,
+        notify: Arc<Notify>,
+    ) {
+        self.position_ms = position;
+        self.finished_flag = finished;
+        self.finished_notify = notify;
+    }
+
     fn mark_finished(&self) {
         if self.emit_telemetry {
             self.finished_flag.store(true, Ordering::Relaxed);
@@ -421,7 +434,8 @@ impl SymphoniaStreamSource {
 
         let eq_bank = EqFilterBank::new(sample_rate);
         // 2-pole ~135 Hz low-pass coefficient for real-time kick / sub-bass envelope tracking
-        let bass_alpha = (2.0 * std::f32::consts::PI * 135.0 / (sample_rate as f32)).clamp(0.002, 0.25);
+        let bass_alpha =
+            (2.0 * std::f32::consts::PI * 135.0 / (sample_rate as f32)).clamp(0.002, 0.25);
         BufferedPcmSource {
             rx,
             chunk: Vec::new(),

@@ -14,7 +14,6 @@ use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 const SC_BASE_WEB: &str = "https://soundcloud.com";
-const SC_API_PUBLIC: &str = "https://api.soundcloud.com";
 const SC_API_V2: &str = "https://api-v2.soundcloud.com";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -28,8 +27,6 @@ pub enum ScError {
     Unauthorized(u16),
     #[error("SoundCloud API returned status {status}: {body}")]
     ApiStatus { status: u16, body: String },
-    #[error("SoundCloud requested human CAPTCHA verification")]
-    CaptchaBlocked(String),
     #[error("Track '{0}' has no compatible pure-Rust stream (MP3/AAC) or is geo-blocked")]
     NoCompatibleStream(String),
     #[error("Invalid URL or resource type: {0}")]
@@ -38,6 +35,8 @@ pub enum ScError {
 
 #[derive(Debug, Clone)]
 pub struct ResolvedStream {
+    pub preview_ms: Option<u64>,
+    pub source_url: String,
     pub url: String,
     pub protocol: StreamProtocol,
     pub mime_type: String,
@@ -51,10 +50,12 @@ pub enum ResolvedResource {
 
 #[derive(Clone)]
 pub struct SoundCloudClient {
+    proxy_url: Option<String>,
+    recovery: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
+    account_id: Arc<RwLock<Option<u64>>>,
     http: reqwest::Client,
     client_id: Arc<RwLock<Option<String>>>,
     oauth_token: Arc<RwLock<Option<String>>>,
-    datadome_cookie: Arc<RwLock<Option<String>>>,
 }
 
 impl SoundCloudClient {
@@ -79,10 +80,13 @@ impl SoundCloudClient {
             .pool_max_idle_per_host(4)
             .pool_idle_timeout(Duration::from_secs(20))
             .tcp_keepalive(Duration::from_secs(15))
-            .timeout(Duration::from_secs(15));
+            // A progressive response may last the entire song. Limit stalls,
+            // not the total lifetime of a stream that is still delivering data.
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(15));
 
         if let Some(proxy_str) = proxy_url.filter(|s| !s.trim().is_empty()) {
-            info!("Using dedicated SoundCloud proxy: {}", proxy_str.trim());
+            info!("Using dedicated SoundCloud proxy");
             builder = builder.proxy(reqwest::Proxy::all(proxy_str.trim())?);
         }
 
@@ -90,18 +94,102 @@ impl SoundCloudClient {
 
         Ok(Self {
             http,
+            proxy_url: proxy_url.map(str::to_owned),
+            recovery: Default::default(),
+            account_id: Default::default(),
             client_id: Arc::new(RwLock::new(cached_client_id)),
             oauth_token: Arc::new(RwLock::new(oauth_token)),
-            datadome_cookie: Arc::new(RwLock::new(None)),
         })
     }
 
-    pub async fn set_datadome_cookie(&self, cookie: Option<String>) {
-        *self.datadome_cookie.write().await = cookie;
+    /// Do not let jobs spawned before logout use the next account's credentials.
+    pub fn signed_out(&self) -> Self {
+        Self {
+            account_id: Default::default(),
+            oauth_token: Default::default(),
+            recovery: Default::default(),
+            ..self.clone()
+        }
+    }
+
+    pub fn with_proxy(&self, proxy: Option<&str>) -> Result<Self, ScError> {
+        let updated = Self::new(None, None, proxy)?;
+        Ok(Self {
+            http: updated.http,
+            proxy_url: updated.proxy_url,
+            ..self.clone()
+        })
+    }
+
+    pub async fn bind_account(&self, id: Option<u64>) {
+        *self.account_id.write().await = id;
+    }
+
+    // Validate a candidate in isolation. Never replace a working credential on a
+    // transient failure or accept a different user's session during silent recovery.
+    pub async fn validate_login(&self, token: &str) -> Result<UserProfile, ScError> {
+        let probe = Self {
+            oauth_token: Arc::new(RwLock::new(Some(token.to_owned()))),
+            ..self.clone()
+        };
+        probe.profile_without_recovery().await
+    }
+
+    async fn profile_without_recovery(&self) -> Result<UserProfile, ScError> {
+        let raw: RawUser = self
+            .api_get_json_inner("https://api-v2.soundcloud.com/me", true)
+            .await?;
+        Ok(raw.into())
+    }
+
+    async fn recover_session(&self, old: Option<&str>, me_failed: bool) -> Result<bool, ScError> {
+        let mut last = self.recovery.lock().await;
+        let current = self.oauth_token.read().await.clone();
+        if current.as_deref() != old {
+            return Ok(current.is_some());
+        }
+        // A 401 on a particular track is not proof of an expired login.
+        if !me_failed {
+            match self.profile_without_recovery().await {
+                Err(ScError::Unauthorized(401)) => {}
+                Ok(_) => return Ok(false),
+                Err(err) => return Err(err),
+            }
+        }
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return Ok(false);
+        }
+        let Some(expected) = *self.account_id.read().await else {
+            return Ok(false);
+        };
+        let Some(token) = crate::refresh_oauth_token_silently(self.proxy_url.as_deref(), old).await
+        else {
+            *last = Some(std::time::Instant::now());
+            return Ok(false);
+        };
+        *last = Some(std::time::Instant::now());
+        let profile = self.validate_login(&token).await?;
+        if profile.id != expected || *self.account_id.read().await != Some(expected) {
+            return Ok(false);
+        }
+        let mut active = self.oauth_token.write().await;
+        if active.as_deref() != old {
+            return Ok(false);
+        }
+        if let Err(e) = scpulse_core::CredentialStore::save_oauth_token(&token) {
+            warn!("Could not persist renewed session: {e}");
+        }
+        *active = Some(token);
+        *last = None;
+        Ok(true)
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    pub async fn current_token(&self) -> Option<String> {
+        self.oauth_token.read().await.clone()
     }
 
     pub async fn set_oauth_token(&self, token: Option<String>) {
@@ -166,7 +254,19 @@ impl SoundCloudClient {
     /// Executes an authenticated/public GET request against `api-v2.soundcloud.com`,
     /// automatically refreshing `client_id` once on HTTP 401/403.
     async fn api_get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, ScError> {
-        self.api_get_json_inner(url, true).await
+        let before = self.oauth_token.read().await.clone();
+        let res = self.api_get_json_inner(url, true).await;
+        if matches!(res, Err(ScError::Unauthorized(401))) && is_soundcloud_api_url(url) {
+            if let Some(old) = before {
+                if self
+                    .recover_session(Some(&old), url == "https://api-v2.soundcloud.com/me")
+                    .await?
+                {
+                    return self.api_get_json_inner(url, true).await;
+                }
+            }
+        }
+        res
     }
 
     async fn api_get_json_public<T: serde::de::DeserializeOwned>(
@@ -225,7 +325,7 @@ impl SoundCloudClient {
                 );
                 if let Err(err) = self.refresh_client_id().await {
                     warn!("Failed to refresh client_id after HTTP {status}: {err}");
-                    return Err(ScError::Unauthorized(status.as_u16()));
+                    return Err(err);
                 }
                 continue;
             }
@@ -248,7 +348,7 @@ impl SoundCloudClient {
         if let Some(err) = last_http_err {
             Err(ScError::Http(err))
         } else {
-            Err(ScError::Unauthorized(401))
+            Err(ScError::ClientIdNotFound)
         }
     }
 
@@ -261,6 +361,9 @@ impl SoundCloudClient {
 
     /// Fetches the authenticated user's SoundCloud profile (`GET /me`).
     pub async fn get_me(&self) -> Result<UserProfile, ScError> {
+        if !self.has_oauth_token().await && !self.recover_session(None, true).await? {
+            return Err(ScError::Unauthorized(401));
+        }
         let url = format!("{SC_API_V2}/me");
         let raw: RawUser = self.api_get_json(&url).await?;
         Ok(UserProfile::from(raw))
@@ -297,105 +400,141 @@ impl SoundCloudClient {
 
     /// Fetches both the user's created playlists and liked playlists/albums.
     pub async fn get_user_playlists(&self, user_id: u64) -> Result<Vec<Playlist>, ScError> {
+        self.sync_playlists(user_id, Vec::new()).await
+    }
+
+    pub async fn sync_playlists(
+        &self,
+        user_id: u64,
+        cached: Vec<Playlist>,
+    ) -> Result<Vec<Playlist>, ScError> {
+        let mut cached: std::collections::HashMap<_, _> =
+            cached.into_iter().map(|p| (p.id, p)).collect();
         let own_url = format!(
             "{SC_API_V2}/users/{user_id}/playlists_without_albums?limit=50&linked_partitioning=1"
         );
-        let liked_url = format!(
-            "{SC_API_V2}/users/{user_id}/likes/playlists_and_albums?limit=50&linked_partitioning=1"
-        );
+        let liked_url =
+            format!("{SC_API_V2}/users/{user_id}/playlist_likes?limit=50&linked_partitioning=1");
 
         let mut playlists = Vec::new();
         let mut seen_ids = HashSet::new();
-        let mut own_err: Option<ScError> = None;
-        let mut liked_err: Option<ScError> = None;
-
-        match self
-            .api_get_json::<PaginatedResponse<RawPlaylist>>(&own_url)
-            .await
-        {
-            Ok(own_page) => {
-                for raw_pl in own_page.collection {
-                    if seen_ids.insert(raw_pl.id) {
-                        playlists.push(raw_pl.into_playlist());
+        let mut visited = HashSet::new();
+        for (first, liked) in [(own_url, false), (liked_url, true)] {
+            let mut next = Some(first);
+            while let Some(url) = next.take() {
+                if !visited.insert(url.clone()) {
+                    return Err(ScError::InvalidResource(
+                        "Повтор страницы плейлистов".into(),
+                    ));
+                }
+                let (items, href) = if liked {
+                    let page: PaginatedResponse<LikePlaylistItem> = self.api_get_json(&url).await?;
+                    (
+                        page.collection
+                            .into_iter()
+                            .filter_map(|item| item.playlist)
+                            .collect::<Vec<_>>(),
+                        page.next_href,
+                    )
+                } else {
+                    let page: PaginatedResponse<RawPlaylist> = self.api_get_json(&url).await?;
+                    (page.collection, page.next_href)
+                };
+                for raw in items {
+                    if seen_ids.insert(raw.id) {
+                        playlists.push(raw.into_playlist());
                     }
                 }
-            }
-            Err(ScError::Unauthorized(code)) => return Err(ScError::Unauthorized(code)),
-            Err(err) => {
-                warn!("Failed to fetch user-created playlists: {err}");
-                own_err = Some(err);
+                next = href.filter(|s| !s.is_empty());
             }
         }
-
-        match self
-            .api_get_json::<PaginatedResponse<LikePlaylistItem>>(&liked_url)
-            .await
-        {
-            Ok(liked_page) => {
-                for item in liked_page.collection {
-                    if let Some(raw_pl) = item.playlist {
-                        if seen_ids.insert(raw_pl.id) {
-                            playlists.push(raw_pl.into_playlist());
+        // playlist_likes contains summaries only. Keep the order of the library
+        // and avoid requesting unchanged playlists again at every startup.
+        let mut pending = Vec::new();
+        for (index, pl) in playlists.iter_mut().enumerate() {
+            if !pl.tracks.is_empty() || pl.track_count == 0 {
+                continue;
+            }
+            if let Some(old) = cached.remove(&pl.id) {
+                if can_reuse_tracks(pl, &old) {
+                    pl.tracks = old.tracks;
+                    continue;
+                }
+                cached.insert(old.id, old);
+            }
+            pending.push((index, pl.id));
+        }
+        let mut unavailable = HashSet::new();
+        for batch in pending.chunks(4) {
+            let mut requests = tokio::task::JoinSet::new();
+            for &(index, id) in batch {
+                let client = self.clone();
+                requests.spawn(async move {
+                    let url = format!("{SC_API_V2}/playlists/{id}");
+                    (index, id, client.api_get_json::<RawPlaylist>(&url).await)
+                });
+            }
+            while let Some(result) = requests.join_next().await {
+                let (index, id, response) =
+                    result.map_err(|e| ScError::InvalidResource(e.to_string()))?;
+                match response {
+                    Ok(raw) if raw.id == id => playlists[index] = raw.into_playlist(),
+                    Ok(_) => return Err(ScError::InvalidResource("Неверный ID плейлиста".into())),
+                    Err(ScError::ApiStatus { status: 404, .. }) => {
+                        warn!("Playlist {id} unavailable during sync");
+                        if let Some(old) = cached.remove(&id) {
+                            playlists[index] = old;
+                        } else {
+                            unavailable.insert(id);
                         }
                     }
+                    Err(e) => return Err(e),
                 }
             }
-            Err(ScError::Unauthorized(code)) => return Err(ScError::Unauthorized(code)),
-            Err(err) => {
-                warn!("Failed to fetch liked playlists/albums: {err}");
-                liked_err = Some(err);
+        }
+        playlists.retain(|p| !unavailable.contains(&p.id));
+        self.fill_missing_tracks(&mut playlists).await?;
+        Ok(playlists)
+    }
+
+    async fn fill_missing_tracks(&self, playlists: &mut [Playlist]) -> Result<(), ScError> {
+        let stub_ids: HashSet<_> = playlists
+            .iter()
+            .flat_map(|p| &p.tracks)
+            .filter(|t| t.title.is_empty())
+            .map(|t| t.id)
+            .collect();
+        let stub_ids: Vec<_> = stub_ids.into_iter().collect();
+        let mut hydrated_map = std::collections::HashMap::new();
+        for chunk in stub_ids.chunks(50) {
+            let csv = chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let url = format!("{SC_API_V2}/tracks?ids={csv}");
+            let tracks: Vec<RawTrack> = self.api_get_json(&url).await?;
+            for track in tracks {
+                hydrated_map.insert(track.id, track.into_track(false));
             }
         }
-
-        if let (Some(err), Some(_)) = (own_err, liked_err) {
-            return Err(err);
+        for playlist in playlists {
+            for t in &mut playlist.tracks {
+                if t.title.is_empty() {
+                    if let Some(full) = hydrated_map.get(&t.id) {
+                        *t = full.clone();
+                    }
+                }
+            }
+            playlist.tracks.retain(|t| !t.title.is_empty());
         }
-
-        Ok(playlists)
+        Ok(())
     }
 
     /// Hydrates stub tracks inside a SoundCloud playlist (where tracks beyond index 4 only carry `id`).
     pub async fn hydrate_playlist_tracks(&self, playlist: &mut Playlist) -> Result<(), ScError> {
-        let stub_ids: Vec<u64> = playlist
-            .tracks
-            .iter()
-            .filter(|t| t.title.is_empty() && t.transcodings.is_empty())
-            .map(|t| t.id)
-            .collect();
-
-        if stub_ids.is_empty() {
-            return Ok(());
-        }
-
-        debug!(
-            "Hydrating {} stub tracks for playlist '{}'",
-            stub_ids.len(),
-            playlist.title
-        );
-
-        let mut hydrated_map = std::collections::HashMap::with_capacity(stub_ids.len());
-        for chunk in stub_ids.chunks(50) {
-            let ids_csv = chunk
-                .iter()
-                .map(|id| id.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            let url = format!("{SC_API_V2}/tracks?ids={ids_csv}");
-            let raw_tracks: Vec<RawTrack> = self.api_get_json(&url).await?;
-            for rt in raw_tracks {
-                hydrated_map.insert(rt.id, rt.into_track(false));
-            }
-        }
-
-        for slot in &mut playlist.tracks {
-            if slot.title.is_empty() {
-                if let Some(full) = hydrated_map.remove(&slot.id) {
-                    *slot = full;
-                }
-            }
-        }
-        playlist.tracks.retain(|t| !t.title.is_empty());
-        Ok(())
+        self.fill_missing_tracks(std::slice::from_mut(playlist))
+            .await
     }
 
     /// Fetches the user's personalized subscription feed (`GET /stream`).
@@ -405,9 +544,9 @@ impl SoundCloudClient {
         let mut tracks = Vec::new();
         let mut seen = HashSet::new();
         for item in page.collection {
-            if let Some(raw_track) = item.track {
-                if !raw_track.is_stub() && seen.insert(raw_track.id) {
-                    tracks.push(raw_track.into_track(false));
+            if let Some(track) = item.track.and_then(discovery_track) {
+                if seen.insert(track.id) {
+                    tracks.push(track);
                 }
             }
         }
@@ -423,9 +562,18 @@ impl SoundCloudClient {
         Ok(page
             .collection
             .into_iter()
-            .filter(|t| !t.is_stub())
-            .map(|t| t.into_track(false))
+            .filter_map(discovery_track)
             .collect())
+    }
+
+    pub async fn genre_mix(&self, query: &str) -> Result<Vec<Track>, ScError> {
+        let tracks = self.search_tracks(query, 30).await?;
+        if tracks.is_empty() {
+            if let Some((word, _)) = query.split_once(' ') {
+                return self.search_tracks(word, 30).await;
+            }
+        }
+        Ok(tracks)
     }
 
     /// Fetches artists that the authenticated user follows on SoundCloud (`GET /users/{id}/followings`).
@@ -527,8 +675,7 @@ impl SoundCloudClient {
         Ok(page
             .collection
             .into_iter()
-            .filter(|t| !t.is_stub())
-            .map(|t| t.into_track(false))
+            .filter_map(discovery_track)
             .collect())
     }
 
@@ -627,7 +774,10 @@ impl SoundCloudClient {
         })
     }
 
-    async fn search_artist_user_by_name(&self, artist_name: &str) -> Result<RawArtistUser, ScError> {
+    async fn search_artist_user_by_name(
+        &self,
+        artist_name: &str,
+    ) -> Result<RawArtistUser, ScError> {
         let encoded: String =
             url::form_urlencoded::byte_serialize(artist_name.trim().as_bytes()).collect();
         let url = format!("{SC_API_V2}/search/users?q={encoded}&limit=5&linked_partitioning=1");
@@ -666,7 +816,7 @@ impl SoundCloudClient {
                 let raw: RawPlaylist = serde_json::from_value(val)
                     .map_err(|e| ScError::InvalidResource(e.to_string()))?;
                 let mut pl = raw.into_playlist();
-                let _ = self.hydrate_playlist_tracks(&mut pl).await;
+                self.hydrate_playlist_tracks(&mut pl).await?;
                 Ok(ResolvedResource::Playlist(pl))
             }
             other => Err(ScError::InvalidResource(format!(
@@ -675,91 +825,26 @@ impl SoundCloudClient {
         }
     }
 
-    /// Likes or unlikes a track on the authenticated user's SoundCloud account.
-    /// Uses SoundCloud's official public API (`api.soundcloud.com/likes/tracks/{urn}`) first,
-    /// falling back to `api-v2.soundcloud.com` only if the public endpoint rejects the token.
-    pub async fn set_track_like(
-        &self,
-        user_id: u64,
-        track_id: u64,
-        liked: bool,
-    ) -> Result<(), ScError> {
-        let token = self
-            .oauth_token
-            .read()
-            .await
-            .clone()
-            .ok_or(ScError::Unauthorized(401))?;
-
-        // 1) Official SoundCloud Public API (documented REST endpoint, not gated by web frontend WAF)
-        let public_url = format!("{SC_API_PUBLIC}/likes/tracks/soundcloud:tracks:{track_id}");
-        let public_req = if liked {
-            self.http.post(&public_url)
-        } else {
-            self.http.delete(&public_url)
-        }
-        .header(header::AUTHORIZATION, format!("OAuth {token}"))
-        .header(header::ACCEPT, "application/json; charset=utf-8")
-        .header(header::CONTENT_LENGTH, "0");
-
-        if let Ok(resp) = public_req.send().await {
-            let status = resp.status().as_u16();
-            if resp.status().is_success() || (!liked && status == 404) {
-                info!(
-                    "Synced track {track_id} like={liked} via official api.soundcloud.com (HTTP {status})"
-                );
-                return Ok(());
-            }
-            debug!(
-                "Official api.soundcloud.com like returned HTTP {status}; falling back to api-v2"
-            );
-        }
-
-        // 2) Fallback: api-v2 endpoint
-        let cid = self.ensure_client_id().await?;
-        let url = format!("{SC_API_V2}/users/{user_id}/track_likes/{track_id}?client_id={cid}");
-
-        let mut req = if liked {
-            self.http.put(&url)
-        } else {
-            self.http.delete(&url)
-        };
-
-        req = req
-            .header(header::AUTHORIZATION, format!("OAuth {token}"))
-            .header(header::CONTENT_LENGTH, "0");
-
-        if let Some(dd) = self.datadome_cookie.read().await.as_ref() {
-            req = req.header(header::COOKIE, format!("datadome={dd}"));
-        }
-
-        let resp = req.send().await?;
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            // Idempotent unlike: 404 on DELETE means the track is already not liked on SoundCloud.
-            if !liked && status == 404 {
-                return Ok(());
-            }
-            let body = resp.text().await.unwrap_or_default();
-            if status == 403 && body.contains("captcha-delivery.com") {
-                if let Some((captcha_url, _)) = serde_json::from_str::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()))
-                    .and_then(|raw| crate::webview_auth::validate_captcha_url(&raw))
-                {
-                    return Err(ScError::CaptchaBlocked(captcha_url));
-                }
-            }
-            return Err(ScError::ApiStatus { status, body });
-        }
-        Ok(())
-    }
-
     /// Selects the highest-quality pure-Rust-compatible transcoding (AAC 256k -> MP3 -> AAC HLS)
     /// and resolves the signed CDN `.m3u8` or `.mp3` stream URL, with automatic fallback across
     /// transcodings, public `client_id` retry on 429, and track metadata refresh on stale tokens.
     pub async fn resolve_stream_url(&self, track: &Track) -> Result<ResolvedStream, ScError> {
+        // Old library entries lack the preview flag. Refresh preview-only choices
+        // with the signed-in account before settling for a snippet.
+        if ranked_transcodings(&track.transcodings)
+            .first()
+            .is_some_and(|t| {
+                t.preview_ms.is_some()
+                    || t.url.contains("/preview/")
+                    || (track.duration_ms > 33_000 && t.mime_type.starts_with("audio/mpeg"))
+            })
+        {
+            match self.get_track(track.id).await {
+                Ok(fresh) => return self.try_resolve_from_track(&fresh).await,
+                Err(e @ ScError::ApiStatus { status: 429, .. }) => return Err(e),
+                Err(_) => {}
+            }
+        }
         match self.try_resolve_from_track(track).await {
             Ok(resolved) => Ok(resolved),
             Err(ScError::ApiStatus { status: 404, .. })
@@ -804,6 +889,8 @@ impl SoundCloudClient {
             match primary {
                 Ok(resolved) => {
                     return Ok(ResolvedStream {
+                        preview_ms: transcoding.preview_ms,
+                        source_url: transcoding.url.clone(),
                         url: resolved.url,
                         protocol: transcoding.protocol.clone(),
                         mime_type: transcoding.mime_type.clone(),
@@ -818,14 +905,18 @@ impl SoundCloudClient {
                     {
                         Ok(resolved) => {
                             return Ok(ResolvedStream {
+                                preview_ms: transcoding.preview_ms,
+                                source_url: transcoding.url.clone(),
                                 url: resolved.url,
                                 protocol: transcoding.protocol.clone(),
                                 mime_type: transcoding.mime_type.clone(),
                             });
                         }
+                        Err(e @ ScError::ApiStatus { status: 429, .. }) => return Err(e),
                         Err(e) => last_err = Some(e),
                     }
                 }
+                Err(e @ ScError::ApiStatus { status: 429, .. }) => return Err(e),
                 Err(e) => {
                     debug!("Transcoding '{}' failed: {e}", transcoding.preset);
                     last_err = Some(e);
@@ -837,47 +928,70 @@ impl SoundCloudClient {
     }
 }
 
+/// Discovery and playback use the same protocol and codec checks.
+pub fn has_supported_stream(track: &Track) -> bool {
+    track.transcodings.iter().any(|t| stream_score(t) >= 0)
+}
+
+fn discovery_track(raw: RawTrack) -> Option<Track> {
+    if raw.is_stub() || raw.policy.as_deref() == Some("BLOCK") {
+        return None;
+    }
+    let track = raw.into_track(false);
+    has_supported_stream(&track).then_some(track)
+}
+
+fn stream_score(t: &Transcoding) -> i32 {
+    // A protected HLS variant can advertise the same AAC preset as plain HLS.
+    // Filter before applying quality bonuses.
+    if t.url.trim().is_empty()
+        || !matches!(
+            t.protocol,
+            StreamProtocol::Hls | StreamProtocol::Progressive
+        )
+    {
+        return -1;
+    }
+    let mime = t.mime_type.to_ascii_lowercase();
+    let is_mp3 =
+        mime.contains("audio/mpeg") && !mime.contains("mpegurl") || t.preset.starts_with("mp3");
+    let is_aac = mime.contains("mp4a") || mime.contains("aac") || t.preset.starts_with("aac");
+
+    if !is_mp3 && !is_aac {
+        return -1;
+    }
+
+    let mut pts = 0;
+    if t.quality == "hq" {
+        pts += 100;
+    }
+    // Prefer HLS (`cf-hls-media.sndcdn.com` / `playback.media-streaming.soundcloud.cloud`)
+    // over Progressive (`cf-media.sndcdn.com`, which frequently times out under DPI/Zapret),
+    // and prefer 160 kbps AAC (`aac_160`) over 128 kbps MP3 (`mp3_0_1`) for cleaner highs.
+    if is_aac && t.preset.contains("160") && t.protocol == StreamProtocol::Hls {
+        pts += 80;
+    } else if is_aac && t.preset.contains("160") {
+        pts += 72;
+    } else if is_aac && t.protocol == StreamProtocol::Hls {
+        pts += 70;
+    } else if is_mp3 && t.protocol == StreamProtocol::Hls {
+        pts += 65;
+    } else if is_aac && t.protocol == StreamProtocol::Progressive {
+        pts += 55;
+    } else if is_mp3 && t.protocol == StreamProtocol::Progressive {
+        pts += 50;
+    }
+    pts
+}
+
 /// Returns all Symphonia-compatible transcodings sorted from best to fallback.
 pub fn ranked_transcodings(transcodings: &[Transcoding]) -> Vec<&Transcoding> {
-    let score = |t: &Transcoding| -> i32 {
-        let mime = t.mime_type.to_ascii_lowercase();
-        let is_mp3 =
-            mime.contains("audio/mpeg") && !mime.contains("mpegurl") || t.preset.starts_with("mp3");
-        let is_aac = mime.contains("mp4a") || mime.contains("aac") || t.preset.starts_with("aac");
-
-        if !is_mp3 && !is_aac {
-            return -1;
-        }
-
-        let mut pts = 0;
-        if t.quality == "hq" {
-            pts += 100;
-        }
-        // Prefer HLS (`cf-hls-media.sndcdn.com` / `playback.media-streaming.soundcloud.cloud`)
-        // over Progressive (`cf-media.sndcdn.com`, which frequently times out under DPI/Zapret),
-        // and prefer 160 kbps AAC (`aac_160`) over 128 kbps MP3 (`mp3_0_1`) for cleaner highs.
-        if is_aac && t.preset.contains("160") && t.protocol == StreamProtocol::Hls {
-            pts += 80;
-        } else if is_aac && t.preset.contains("160") {
-            pts += 72;
-        } else if is_aac && t.protocol == StreamProtocol::Hls {
-            pts += 70;
-        } else if is_mp3 && t.protocol == StreamProtocol::Hls {
-            pts += 65;
-        } else if is_aac && t.protocol == StreamProtocol::Progressive {
-            pts += 55;
-        } else if is_mp3 && t.protocol == StreamProtocol::Progressive {
-            pts += 50;
-        }
-        pts
-    };
-
     let mut ranked: Vec<(&Transcoding, i32)> = transcodings
         .iter()
-        .map(|t| (t, score(t)))
+        .map(|t| (t, stream_score(t)))
         .filter(|(_, s)| *s >= 0)
         .collect();
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+    ranked.sort_by_key(|(t, score)| (t.preview_ms.is_some(), std::cmp::Reverse(*score)));
     ranked.into_iter().map(|(t, _)| t).collect()
 }
 
@@ -953,15 +1067,108 @@ fn extract_artist_profile_url_from_track(track_url: &str) -> Option<String> {
     if !host.ends_with("soundcloud.com") {
         return None;
     }
-    let artist_slug = parsed
-        .path_segments()?
-        .find(|seg| !seg.is_empty())?;
+    let artist_slug = parsed.path_segments()?.find(|seg| !seg.is_empty())?;
     Some(format!("https://soundcloud.com/{artist_slug}"))
+}
+
+fn can_reuse_tracks(summary: &Playlist, cached: &Playlist) -> bool {
+    summary.id == cached.id
+        && summary
+            .last_modified
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+        && summary.last_modified == cached.last_modified
+        && summary.track_count == cached.track_count
+        && !cached.tracks.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn liked_playlist_summary_requires_details_unless_revision_matches() {
+        let page: PaginatedResponse<LikePlaylistItem> = serde_json::from_str(
+            r#"{"collection":[{"playlist":{"id":12,"track_count":1,"last_modified":"v1"}}]}"#,
+        )
+        .unwrap();
+        let mut summary = page
+            .collection
+            .into_iter()
+            .next()
+            .unwrap()
+            .playlist
+            .unwrap()
+            .into_playlist();
+        assert!(summary.tracks.is_empty());
+        let details:RawPlaylist=serde_json::from_str(r#"{"id":12,"track_count":1,"last_modified":"v1","tracks":[{"id":7,"title":"Example"}]}"#).unwrap();
+        let mut cached = details.into_playlist();
+        assert!(can_reuse_tracks(&summary, &cached));
+        summary.last_modified = Some("v2".into());
+        assert!(!can_reuse_tracks(&summary, &cached));
+        summary.last_modified = None;
+        cached.last_modified = None;
+        assert!(!can_reuse_tracks(&summary, &cached));
+    }
+
     use super::*;
+
+    #[tokio::test]
+    async fn stream_request_is_independent_of_title_and_artist() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/stream", listener.local_addr().unwrap());
+        let mut client = SoundCloudClient::new(Some("test".into()), None, None).unwrap();
+        client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut track: Track = serde_json::from_value(serde_json::json!({
+            "id": 42, "title": "Song", "artist": "Artist", "duration_ms": 1000,
+            "permalink_url": "", "liked": false, "track_authorization": "test-auth",
+            "transcodings": [{"url": endpoint, "protocol": "Hls",
+                "mime_type": "audio/mpeg", "preset": "mp3", "quality": "sq"}]
+        }))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                requests.push(lines.next_line().await.unwrap().unwrap());
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"url\":\"mock\"}")
+                    .await
+                    .unwrap();
+            }
+            requests
+        });
+        client.resolve_stream_url(&track).await.unwrap();
+        track.title = "夜空中的星星".into();
+        track.artist = "音乐家".into();
+        client.resolve_stream_url(&track).await.unwrap();
+        let requests = server.await.unwrap();
+        assert!(requests[0].contains("track_authorization=test-auth"));
+        assert_eq!(requests[0], requests[1]);
+    }
+
+    #[test]
+    fn logged_out_client_does_not_share_session_locks() {
+        let original = SoundCloudClient::new(None, Some("old".into()), None).unwrap();
+        let other = original.signed_out();
+        assert!(other.oauth_token.try_read().unwrap().is_none());
+        assert!(!Arc::ptr_eq(&original.oauth_token, &other.oauth_token));
+        assert!(Arc::ptr_eq(&original.client_id, &other.client_id));
+    }
+
+    #[tokio::test]
+    async fn concurrent_unauthorized_requests_reuse_renewed_session() {
+        let client = SoundCloudClient::new(None, Some("fresh".into()), None).unwrap();
+        assert!(client.recover_session(Some("expired"), true).await.unwrap());
+        client.set_oauth_token(None).await;
+        assert!(!client.recover_session(Some("expired"), true).await.unwrap());
+        assert!(!client.recover_session(None, true).await.unwrap());
+    }
 
     #[test]
     fn extracts_script_urls_and_client_id() {
@@ -984,9 +1191,26 @@ mod tests {
     }
 
     #[test]
+    fn full_audio_ranks_before_high_quality_snippet() {
+        let raw: RawTrack = serde_json::from_value(serde_json::json!({
+            "id": 42, "title": "Test", "duration": 30000, "full_duration": 207426,
+            "media":{"transcodings":[
+                {"url":"short", "snipped":true, "quality":"hq", "preset":"aac_160", "format":{"protocol":"hls"}},
+                {"url":"full", "preset":"mp3", "format":{"protocol":"progressive"}}
+            ]}
+        })).unwrap();
+        let track = raw.into_track(false);
+        let ranked = ranked_transcodings(&track.transcodings);
+        assert_eq!(ranked[0].url, "full");
+        assert_eq!(ranked[1].preview_ms, Some(30000));
+        assert_eq!(track.duration_ms, 207426);
+    }
+
+    #[test]
     fn prioritizes_hq_and_mp3_over_opus() {
         let list = vec![
             Transcoding {
+                preview_ms: None,
                 url: "https://api/opus".into(),
                 protocol: StreamProtocol::Hls,
                 mime_type: "audio/ogg; codecs=\"opus\"".into(),
@@ -994,6 +1218,7 @@ mod tests {
                 quality: "sq".into(),
             },
             Transcoding {
+                preview_ms: None,
                 url: "https://api/mp3_hls".into(),
                 protocol: StreamProtocol::Hls,
                 mime_type: "audio/mpeg".into(),
@@ -1003,6 +1228,48 @@ mod tests {
         ];
         let chosen = ranked_transcodings(&list).into_iter().next().unwrap();
         assert_eq!(chosen.url, "https://api/mp3_hls");
+    }
+
+    #[test]
+    fn discovery_keeps_mixed_formats_and_skips_blocked_or_missing_audio() {
+        let raw =
+            |protocols: &[&str], policy: &str| {
+                let streams: Vec<_> = protocols.iter().map(|protocol| serde_json::json!({
+                "url": "https://example.test/stream", "preset":"aac_160", "quality":"sq",
+                "format":{"protocol":protocol, "mime_type":"audio/mp4"}
+            })).collect();
+                serde_json::from_value(serde_json::json!({
+                    "id":12, "title":"翼痕の少女", "policy":policy, "media":{"transcodings":streams}
+                }))
+                .unwrap()
+            };
+        assert!(discovery_track(raw(&[], "ALLOW")).is_none());
+        assert!(discovery_track(raw(&["ctr-encrypted-hls"], "ALLOW")).is_none());
+        assert!(discovery_track(raw(&["hls"], "BLOCK")).is_none());
+        assert!(discovery_track(raw(&["ctr-encrypted-hls", "hls"], "ALLOW")).is_some());
+    }
+
+    #[test]
+    fn unsupported_hq_cannot_displace_playable_audio() {
+        let protected = Transcoding {
+            preview_ms: None,
+            protocol: StreamProtocol::Other("ctr-encrypted-hls".into()),
+            preset: "aac_160".into(),
+            quality: "hq".into(),
+            mime_type: "audio/mp4".into(),
+            url: "protected".into(),
+        };
+        assert!(ranked_transcodings(std::slice::from_ref(&protected)).is_empty());
+        let plain = Transcoding {
+            protocol: StreamProtocol::Progressive,
+            quality: "sq".into(),
+            url: "plain".into(),
+            ..protected.clone()
+        };
+        let list = [protected, plain];
+        let ranked = ranked_transcodings(&list);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].url, "plain");
     }
 
     #[test]

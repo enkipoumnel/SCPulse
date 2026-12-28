@@ -12,6 +12,7 @@ pub const HK_NEXT: i32 = 2;
 pub const HK_PREV: i32 = 3;
 pub const HK_VOL_UP: i32 = 4;
 pub const HK_VOL_DOWN: i32 = 5;
+pub const HK_DUCK: i32 = 7;
 pub const HK_TOGGLE_LIKE: i32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,13 +79,14 @@ pub fn parse_hotkey_spec(spec: &str, allow_repeat: bool) -> Option<ParsedHotkey>
 /// Registers all configured global gaming hotkeys on the Win32 message-only window (`hwnd`).
 /// Returns the list of successfully registered hotkey IDs so they can be unregistered on exit.
 pub unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &HotkeyConfig) -> Vec<i32> {
-    let specs: [(i32, &str, bool); 6] = [
+    let specs: [(i32, &str, bool); 7] = [
         (HK_PLAY_PAUSE, &cfg.play_pause, false),
         (HK_NEXT, &cfg.next_track, false),
         (HK_PREV, &cfg.prev_track, false),
         (HK_VOL_UP, &cfg.volume_up, true),
         (HK_VOL_DOWN, &cfg.volume_down, true),
         (HK_TOGGLE_LIKE, &cfg.toggle_like, false),
+        (HK_DUCK, &cfg.duck, false),
     ];
 
     let mut registered = Vec::with_capacity(specs.len());
@@ -105,7 +107,7 @@ pub unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &HotkeyConfig) -> Vec<i32> {
     }
 
     info!(
-        "Registered {}/{} global gaming hotkeys (Ctrl+Alt+Space/Arrows/L)",
+        "Registered {}/{} global gaming hotkeys (Ctrl+Alt+Space/Arrows/L/M)",
         registered.len(),
         specs.len()
     );
@@ -127,6 +129,7 @@ pub fn command_for_hotkey_id(id: i32) -> Option<PlayerCommand> {
         HK_PREV => Some(PlayerCommand::Previous),
         HK_VOL_UP => Some(PlayerCommand::AdjustVolume(0.05)),
         HK_VOL_DOWN => Some(PlayerCommand::AdjustVolume(-0.05)),
+        HK_DUCK => Some(PlayerCommand::ToggleDuck),
         HK_TOGGLE_LIKE => Some(PlayerCommand::ToggleLikeCurrent),
         _ => None,
     }

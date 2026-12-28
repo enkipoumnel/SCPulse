@@ -355,7 +355,9 @@ fn extract_genius_lyrics_from_html(html: &str) -> Vec<String> {
 
                 if tag_lower.starts_with("<div") {
                     div_depth += 1;
-                    if excluded_depth > 0 || tag_lower.contains("data-exclude-from-selection=\"true\"") {
+                    if excluded_depth > 0
+                        || tag_lower.contains("data-exclude-from-selection=\"true\"")
+                    {
                         excluded_depth += 1;
                     }
                 } else if tag_lower.starts_with("</div") {
@@ -370,7 +372,10 @@ fn extract_genius_lyrics_from_html(html: &str) -> Vec<String> {
                 }
                 cur += close_rel + 1;
             } else {
-                let next_lt = html[cur..].find('<').map(|r| cur + r).unwrap_or(bytes.len());
+                let next_lt = html[cur..]
+                    .find('<')
+                    .map(|r| cur + r)
+                    .unwrap_or(bytes.len());
                 if excluded_depth == 0 {
                     raw_text.push_str(&html[cur..next_lt]);
                 }
@@ -406,9 +411,13 @@ fn decode_html_entities(input: &str) -> String {
                         "apos" | "#39" | "#x27" | "#X27" => Some('\''),
                         "nbsp" => Some(' '),
                         s if s.starts_with("#x") || s.starts_with("#X") => {
-                            u32::from_str_radix(&s[2..], 16).ok().and_then(char::from_u32)
+                            u32::from_str_radix(&s[2..], 16)
+                                .ok()
+                                .and_then(char::from_u32)
                         }
-                        s if s.starts_with('#') => s[1..].parse::<u32>().ok().and_then(char::from_u32),
+                        s if s.starts_with('#') => {
+                            s[1..].parse::<u32>().ok().and_then(char::from_u32)
+                        }
                         _ => None,
                     };
                     if let Some(c) = replacement {
@@ -453,6 +462,7 @@ fn parse_lrclib_item(item: LrcLibResponse) -> LyricsState {
 
 #[derive(Debug, Deserialize)]
 struct GithubReleaseResponse {
+    name: Option<String>,
     tag_name: Option<String>,
     html_url: Option<String>,
     #[serde(default)]
@@ -483,11 +493,24 @@ pub async fn fetch_latest_github_release(client: MediaHttpClient) -> Option<(Str
     if tag.is_empty() || !url.starts_with("https://github.com/") {
         return None;
     }
+    if tag == "latest" {
+        let number = parsed
+            .name?
+            .strip_prefix("SCPulse Rolling #")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?;
+        return Some((format!("Rolling #{number}"), url));
+    }
     Some((tag, url))
 }
 
 /// Returns `true` when `latest_tag` (e.g. `"v0.3.0"`) is strictly newer than `current_ver` (e.g. `"0.2.0"`).
 pub fn is_newer_version(latest_tag: &str, current_ver: &str) -> bool {
+    if let Some(number) = latest_tag.strip_prefix("Rolling #") {
+        return newer_build(number, option_env!("SCPULSE_BUILD_NUMBER"));
+    }
     let parse_triple = |raw: &str| -> Option<(u32, u32, u32)> {
         let clean = raw
             .trim()
@@ -507,10 +530,20 @@ pub fn is_newer_version(latest_tag: &str, current_ver: &str) -> bool {
     }
 }
 
+fn newer_build(latest: &str, installed: Option<&str>) -> bool {
+    matches!((latest.parse::<u64>(),installed.and_then(|n|n.parse::<u64>().ok())),(Ok(new),Some(current)) if new>current)
+}
+
 #[cfg(test)]
 mod genius_tests {
     use super::*;
 
+    #[test]
+    fn rolling_updates_compare_build_numbers() {
+        assert!(super::newer_build("101", Some("99")));
+        assert!(!super::newer_build("99", Some("99")));
+        assert!(!super::newer_build("99", None));
+    }
     #[test]
     fn compares_semver_release_tags_correctly() {
         assert!(is_newer_version("v0.2.1", "0.2.0"));

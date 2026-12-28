@@ -154,7 +154,7 @@ thread_local! {
     static TRAY_MENU_STATE: RefCell<Option<TrayMenuState>> = const { RefCell::new(None) };
 }
 
-/// Native Windows System Tray icon & custom dark-purple glass popup menu (0% GPU).
+/// Native Windows System Tray icon & custom graphite glass popup menu (0% GPU).
 pub struct SystemTray {
     hwnd: HWND,
     menu_hwnd: HWND,
@@ -340,11 +340,8 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             0
         }
         WM_SETCURSOR => {
-            let over_item = TRAY_MENU_STATE.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .is_some_and(|s| s.hovered_idx.is_some())
-            });
+            let over_item = TRAY_MENU_STATE
+                .with(|c| c.borrow().as_ref().is_some_and(|s| s.hovered_idx.is_some()));
             let cursor = LoadCursorW(null_mut(), if over_item { IDC_HAND } else { IDC_ARROW });
             SetCursor(cursor);
             1
@@ -384,8 +381,8 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
 
-            // Background #140F26
-            let bg_brush = CreateSolidBrush(rgb(20, 15, 38));
+            // Background
+            let bg_brush = CreateSolidBrush(rgb(18, 19, 22));
             let full = RECT {
                 left: 0,
                 top: 0,
@@ -395,8 +392,8 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             FillRect(hdc, &full, bg_brush);
             DeleteObject(bg_brush as _);
 
-            // Header tint #1E163A
-            let hdr_brush = CreateSolidBrush(rgb(30, 22, 58));
+            // Header tint
+            let hdr_brush = CreateSolidBrush(rgb(25, 26, 30));
             let hdr_rect = RECT {
                 left: 0,
                 top: 0,
@@ -406,8 +403,8 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             FillRect(hdc, &hdr_rect, hdr_brush);
             DeleteObject(hdr_brush as _);
 
-            // Thin purple divider under header
-            let sep_brush = CreateSolidBrush(rgb(58, 42, 96));
+            // Thin graphite divider under header
+            let sep_brush = CreateSolidBrush(rgb(52, 53, 58));
             let hdr_line = RECT {
                 left: 0,
                 top: HEADER_HEIGHT - 1,
@@ -477,7 +474,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
 
             // Header label
             let old_font = SelectObject(hdc, sub_font as _);
-            SetTextColor(hdc, rgb(181, 137, 255));
+            SetTextColor(hdc, rgb(202, 255, 54));
             let mut badge_r = RECT {
                 left: 14,
                 top: 6,
@@ -494,7 +491,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             );
 
             SelectObject(hdc, hdr_font as _);
-            SetTextColor(hdc, rgb(245, 242, 255));
+            SetTextColor(hdc, rgb(246, 246, 248));
             let mut np_r = RECT {
                 left: 14,
                 top: 21,
@@ -511,9 +508,9 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             );
 
             // Menu items
-            let hover_brush = CreateSolidBrush(rgb(48, 34, 86));
+            let hover_brush = CreateSolidBrush(rgb(48, 49, 55));
             let danger_hover_brush = CreateSolidBrush(rgb(74, 28, 48));
-            let null_pen = CreatePen(PS_SOLID, 1, rgb(48, 34, 86));
+            let null_pen = CreatePen(PS_SOLID, 1, rgb(48, 49, 55));
             let danger_pen = CreatePen(PS_SOLID, 1, rgb(110, 44, 70));
 
             let mut cur_y = HEADER_HEIGHT + PAD_Y;
@@ -554,7 +551,15 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                                     hover_brush as _
                                 },
                             );
-                            RoundRect(hdc, 8, cur_y + 1, MENU_WIDTH - 8, cur_y + ITEM_HEIGHT - 1, 8, 8);
+                            RoundRect(
+                                hdc,
+                                8,
+                                cur_y + 1,
+                                MENU_WIDTH - 8,
+                                cur_y + ITEM_HEIGHT - 1,
+                                8,
+                                8,
+                            );
                             SelectObject(hdc, ob);
                             SelectObject(hdc, op);
                         }
@@ -566,9 +571,9 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                             if *danger {
                                 rgb(255, 118, 140)
                             } else if is_hov {
-                                rgb(210, 178, 255)
+                                rgb(220, 255, 120)
                             } else {
-                                rgb(181, 137, 255)
+                                rgb(202, 255, 54)
                             },
                         );
                         let mut ico_r = RECT {
@@ -594,7 +599,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                             } else if is_hov {
                                 rgb(255, 255, 255)
                             } else {
-                                rgb(232, 226, 248)
+                                rgb(211, 212, 217)
                             },
                         );
                         let mut lbl_r = RECT {
@@ -619,7 +624,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                         // Shortcut hint
                         if !shortcut.is_empty() {
                             SelectObject(hdc, sub_font as _);
-                            SetTextColor(hdc, rgb(138, 128, 168));
+                            SetTextColor(hdc, rgb(146, 147, 155));
                             let mut sc_r = RECT {
                                 left: MENU_WIDTH - 96,
                                 top: cur_y,
@@ -641,8 +646,8 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 }
             }
 
-            // Outer rounded purple border #583C92
-            let border_pen = CreatePen(PS_SOLID, 1, rgb(88, 60, 146));
+            // Outer rounded graphite border
+            let border_pen = CreatePen(PS_SOLID, 1, rgb(52, 53, 58));
             let old_pen = SelectObject(hdc, border_pen as _);
             let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
             RoundRect(hdc, 0, 0, MENU_WIDTH, menu_h, 14, 14);
@@ -687,7 +692,7 @@ fn write_tip(dest: &mut [u16; 128], text: &str) {
 
 /// # Safety
 /// Must be called on the Win32 UI thread that owns `hwnd`; the window handle must be valid.
-/// Programmatically builds the crisp 32x32 purple-pulse SCPulse tray icon.
+/// Programmatically builds the crisp 32x32 lime pulse SCPulse tray icon.
 unsafe fn create_scpulse_icon() -> HICON {
     const SIZE: i32 = scpulse_core::icon::ICON_SIZE as i32;
     // SAFETY: plain-old-data Win32 struct; the all-zero bit pattern is valid.

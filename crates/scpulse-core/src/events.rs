@@ -29,6 +29,7 @@ pub struct PlayerSnapshot {
     pub current_track: Option<Track>,
     pub position_ms: u64,
     pub volume: f32,
+    pub ducked: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub queue_index: usize,
@@ -41,6 +42,7 @@ impl Default for PlayerSnapshot {
             current_track: None,
             position_ms: 0,
             volume: 0.70,
+            ducked: false,
             shuffle: false,
             repeat: RepeatMode::Off,
             queue_index: 0,
@@ -50,6 +52,23 @@ impl Default for PlayerSnapshot {
 
 #[derive(Debug, Clone)]
 pub enum PlayerCommand {
+    ToggleDuck,
+    LoadPreferences,
+    ToggleBlockTrack(u64, String),
+    ToggleBlockArtist(Option<u64>, String),
+    Similar {
+        seeds: Vec<u64>,
+        artist: Option<(u64, String)>,
+        title: String,
+    },
+    Report(crate::Period),
+    MoveTrack {
+        playlist: Option<u64>,
+        from: usize,
+        to: usize,
+        id: u64,
+    },
+    JumpTo(usize),
     PlayQueue {
         tracks: Vec<Track>,
         start_index: usize,
@@ -68,16 +87,14 @@ pub enum PlayerCommand {
     SetRepeat(RepeatMode),
     ToggleLikeCurrent,
     ToggleLikeTrack(Box<Track>),
-    SolveCaptcha {
-        url: String,
-        retry_like: Option<(u64, bool)>,
-    },
     LoginWithWebView,
     SetOAuthToken(String),
     Logout,
     SyncAccount,
     Search(String),
+    PreviewMixes(Vec<String>),
     PlayGenreMix {
+        first_id: Option<u64>,
         title: String,
         query: String,
     },
@@ -101,13 +118,25 @@ pub enum PlayerCommand {
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
+    Preferences(Box<crate::Preferences>),
+    Report(crate::Period, Box<crate::Report>),
     StateChanged(Box<PlayerSnapshot>),
     PositionSync(u64),
     TrackStarted(Box<Track>),
     AccountSynced(UserProfile),
     LikesUpdated(Vec<Track>),
+    PlaylistMoved {
+        playlist: u64,
+        from: usize,
+        to: usize,
+        id: u64,
+    },
     PlaylistsUpdated(Vec<Playlist>),
     StreamFeedUpdated(Vec<Track>),
+    MixPreview {
+        query: String,
+        cover: Option<(u64, String)>,
+    },
     SearchResults {
         query: String,
         tracks: Vec<Track>,
@@ -132,11 +161,7 @@ pub enum CoreEvent {
         subtitle: String,
         liked: bool,
     },
-    CaptchaRequired {
-        url: String,
-        track_id: u64,
-        target_liked: bool,
-    },
+    SyncStarted,
     QueueUpdated(Vec<Track>),
     AudioCacheSizeUpdated(u64),
     ConfigUpdated(Box<AppConfig>),

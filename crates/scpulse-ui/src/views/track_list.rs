@@ -25,54 +25,34 @@ pub(super) fn build_waveform_track_row<'a>(
     let cover = widgets::track_cover(
         track.id,
         app.artwork_cache.get(&track.id),
-        Length::Fixed(42.0),
-        Length::Fixed(42.0),
+        Length::Fixed(46.0),
+        Length::Fixed(46.0),
         9.0,
     );
 
-    let play_btn = button(
-        container(widgets::icon(
-            if is_playing_this {
-                IconKind::Pause
-            } else {
-                IconKind::Play
-            },
-            11.0,
-            if is_current {
-                theme::TEXT_ON_ACCENT
-            } else {
-                theme::TEXT_PRIMARY
-            },
-        ))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center),
-    )
-    .on_press(if is_current {
-        Message::TogglePlayPause
-    } else {
-        on_play.clone()
-    })
-    .width(Length::Fixed(30.0))
-    .height(Length::Fixed(30.0))
-    .padding(0)
-    .style(theme::mini_play_circle(is_current));
+    let cover = button(cover)
+        .padding(0)
+        .on_press(if is_current {
+            Message::TogglePlayPause
+        } else {
+            on_play.clone()
+        })
+        .style(theme::ghost_icon_button(false));
 
     let is_narrow = app.window_width < 840.0;
     let meta = column![
-        text(truncate_str(&track.title, if is_narrow { 32 } else { 26 }))
+        super::metadata_text(truncate_str(&track.title, if is_narrow { 32 } else { 26 }))
             .size(13)
             .color(if is_current {
-                theme::ACCENT_BRIGHT
+                theme::colors().accent_bright
             } else {
                 theme::TEXT_PRIMARY
             }),
         button(
-            text(truncate_str(&track.artist, if is_narrow { 28 } else { 24 }))
+            super::metadata_text(truncate_str(&track.artist, if is_narrow { 28 } else { 24 }))
                 .size(11),
         )
-        .on_press(open_artist_msg(track))
+        .on_press_with(move || open_artist_msg(track))
         .padding(0)
         .style(theme::artist_link_button),
     ]
@@ -89,6 +69,10 @@ pub(super) fn build_waveform_track_row<'a>(
         .width(Length::Fixed(42.0))
         .color(theme::TEXT_MUTED);
 
+    let more = button(text("•••").size(11))
+        .padding([7, 3])
+        .on_press_with(move || Message::TrackMenu(Some(Box::new(track.clone()))))
+        .style(theme::ghost_icon_button(false));
     let heart_btn = button(widgets::icon(
         if track.liked {
             IconKind::HeartFilled
@@ -97,22 +81,22 @@ pub(super) fn build_waveform_track_row<'a>(
         },
         14.0,
         if track.liked {
-            theme::ACCENT
+            theme::colors().accent
         } else {
             theme::TEXT_MUTED
         },
     ))
-    .on_press(Message::ToggleLikeTrack(track.clone()))
+    .on_press_with(move || Message::ToggleLikeTrack(track.clone()))
     .padding(6)
     .style(theme::ghost_icon_button(track.liked));
 
     let row_inner = if is_narrow {
-        row![cover, play_btn, meta, duration, heart_btn]
+        row![cover, meta, duration, heart_btn, more]
             .spacing(10)
             .align_y(Alignment::Center)
     } else {
         let real_wf = app.waveform_cache.get(&track.id).map(|v| v.as_slice());
-        let bars = if app.window_width < 1040.0 { 48 } else { 96 };
+        let bars = if is_current { 256 } else { 96 };
         let wave: Element<'_, Message> = if is_current && track.duration_ms > 0 {
             widgets::interactive_waveform(
                 track.id,
@@ -139,7 +123,7 @@ pub(super) fn build_waveform_track_row<'a>(
                 30.0,
             )
         };
-        row![cover, play_btn, meta, wave, duration, heart_btn]
+        row![cover, meta, wave, duration, heart_btn, more]
             .spacing(12)
             .align_y(Alignment::Center)
     };
@@ -149,14 +133,13 @@ pub(super) fn build_waveform_track_row<'a>(
         // without an outer `button` swallowing pointer events!
         container(row_inner)
             .width(Length::Fill)
-            .padding([6, 10])
-            .style(theme::banner_box)
+            .padding([7, 7])
             .into()
     } else {
         button(row_inner)
             .on_press(on_play)
             .width(Length::Fill)
-            .padding([6, 10])
+            .padding([7, 7])
             .style(theme::track_row_button(false))
             .into()
     }
@@ -169,24 +152,13 @@ pub(super) fn build_track_list_view<'a>(
     heading: &str,
     source_tracks: &'a [Track],
     show_filter: bool,
-    filter_query: &str,
 ) -> Element<'a, Message> {
-    let filter_trimmed = filter_query.trim();
-    let filtered: Vec<(usize, &'a Track)> = if filter_trimmed.is_empty() {
-        source_tracks.iter().enumerate().collect()
+    let filtered = if show_filter {
+        app.filtered_likes()
     } else {
-        let filter_lower = filter_trimmed.to_ascii_lowercase();
-        source_tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                t.title.to_ascii_lowercase().contains(&filter_lower)
-                    || t.artist.to_ascii_lowercase().contains(&filter_lower)
-            })
-            .collect()
+        None
     };
-
-    let total_items = filtered.len();
+    let total_items = filtered.map_or(source_tracks.len(), |v| v.len());
     let total_pages = (total_items + PAGE_SIZE - 1).max(1) / PAGE_SIZE;
     let page = app.list_page.min(total_pages.saturating_sub(1));
     let start = page * PAGE_SIZE;
@@ -212,7 +184,7 @@ pub(super) fn build_track_list_view<'a>(
 
     header_row = header_row
         .push(
-            text(heading.to_string())
+            super::metadata_text(heading.to_string())
                 .size(20)
                 .color(theme::TEXT_PRIMARY),
         )
@@ -292,9 +264,12 @@ pub(super) fn build_track_list_view<'a>(
         col = col.push(
             container(
                 column![
-                    text(format!("Ищем «{}» на SoundCloud…", app.last_search_query))
-                        .size(15)
-                        .color(theme::ACCENT_BRIGHT),
+                    super::metadata_text(format!(
+                        "Ищем «{}» на SoundCloud…",
+                        app.last_search_query
+                    ))
+                    .size(15)
+                    .color(theme::colors().accent_bright),
                     text("Загружаем треки, обложки и аудиоволны")
                         .size(12)
                         .color(theme::TEXT_MUTED),
@@ -333,6 +308,9 @@ pub(super) fn build_track_list_view<'a>(
                 "Синхронизировать",
                 Message::SyncAccount,
             ),
+            ActiveTab::Search if app.search_from_for_you=>(
+                IconKind::Search,"Нет доступных рекомендаций","Попробуйте другую подборку или проверьте исключения в настройках.","Для вас",Message::SelectTab(ActiveTab::ForYou)
+            ),
             ActiveTab::Search => (
                 IconKind::Search,
                 "Начните поиск по SoundCloud",
@@ -349,12 +327,16 @@ pub(super) fn build_track_list_view<'a>(
             ),
         };
 
-        let icon_badge = container(widgets::icon(icon_kind, 26.0, theme::ACCENT_BRIGHT))
-            .width(Length::Fixed(56.0))
-            .height(Length::Fixed(56.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(theme::status_pill_accent);
+        let icon_badge = container(widgets::icon(
+            icon_kind,
+            26.0,
+            theme::colors().accent_bright,
+        ))
+        .width(Length::Fixed(56.0))
+        .height(Length::Fixed(56.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(theme::status_pill_accent);
 
         let empty_card = container(
             column![
@@ -381,14 +363,27 @@ pub(super) fn build_track_list_view<'a>(
     let current_track_id = app.snapshot.current_track.as_ref().map(|t| t.id);
     let mut rows = column![].spacing(4).width(Length::Fill);
 
-    for (orig_idx, track) in &filtered[start..end] {
-        let is_current = current_track_id == Some(track.id);
-        rows = rows.push(build_waveform_track_row(
+    if matches!(app.active_tab, ActiveTab::PlaylistDetail(_)) {
+        col = col.push(
+            text("Перетащите за ≡ для изменения порядка на этом устройстве")
+                .size(11)
+                .color(theme::TEXT_MUTED),
+        );
+    }
+    for i in start..end {
+        let orig_idx = filtered.map_or(i, |v| v[i]);
+        let track = &source_tracks[orig_idx];
+        let body = build_waveform_track_row(
             app,
             track,
-            is_current,
-            Message::PlayActiveListFrom(*orig_idx),
-        ));
+            current_track_id == Some(track.id),
+            Message::PlayActiveListFrom(orig_idx),
+        );
+        rows = rows.push(if let ActiveTab::PlaylistDetail(idx) = app.active_tab {
+            super::extras::draggable(app, Some(app.playlists[idx].id), orig_idx, track.id, body)
+        } else {
+            body
+        });
     }
 
     col = col.push(widgets::smooth_scroll_area(
